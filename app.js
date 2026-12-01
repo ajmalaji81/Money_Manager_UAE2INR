@@ -8,11 +8,18 @@
 */
 const KEY = 'mm_uae_inr_v1';
 const $ = s => document.querySelector(s);
-const CATS = {
-  expense: [['Food & Drink','🍔'],['Shopping','🛍️'],['Transport','🚗'],['Bills & Utilities','💡'],['Rent / Home','🏠'],['Health','💊'],['Entertainment','🎬'],['Education','🎓'],['Travel','✈️'],['Family & Friends','👪'],['Remittance','💸'],['Other','📦']],
+// default category tree: [name, emoji, [children…]] – children can have children too
+const SEED = {
+  expense: [
+    ['Food & Drink','🍔',[['Groceries','🛒'],['Restaurants','🍽️'],['Snacks & Tea','☕']]],
+    ['Shopping','🛍️',[['Clothes','👗',[['Women','👚'],['Men','👔'],['Kids','🧸']]],['Footwear','👟'],['Beauty','💄'],['Electronics','📱']]],
+    ['Transport','🚗',[['Fuel','⛽'],['Taxi / Metro','🚕'],['Parking','🅿️']]],
+    ['Bills & Utilities','💡',[['Electricity & Water','💧'],['Phone & Internet','📶']]],
+    ['Rent / Home','🏠',[['Rent','🔑'],['Maintenance','🛠️']]],
+    ['Health','💊'],['Entertainment','🎬'],['Education','🎓'],['Travel','✈️'],['Family & Friends','👪'],
+    ['Remittance','💸',[['To family','👪'],['Savings','🏦']]],['Other','📦']],
   income: [['Salary','💼'],['Business','🏪'],['Bonus','🎁'],['Interest','🏦'],['Gift','🎀'],['Other','📥']]
 };
-const icon = (type, name) => (CATS[type].find(c => c[0] === name) || [0, '📦'])[1];
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const pad = n => String(n).padStart(2, '0');
 const dstr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -25,7 +32,7 @@ const defaults = () => ({
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
-  tx: [], people: [], loans: [], pays: [], ledger: [], skipped: [], debts: []
+  tx: [], cats: [], myIcons: [], people: [], loans: [], pays: [], ledger: [], skipped: [], debts: []
 });
 let S;
 try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = defaults(); }
@@ -106,6 +113,53 @@ const monthTx = m => S.tx.filter(t => t.date.startsWith(m)).sort((a, b) => b.dat
 const sumBy = (list, type) => list.filter(t => t.type === type).reduce((a, t) => a + txVal(t), 0);
 const walletName = id => (S.wallets.find(w => w.id === id) || { name: '—' }).name;
 
+/* ---------- icons ---------- */
+function ico(str) {
+  str = str || 'e:📦';
+  if (str.startsWith('i:')) return `<img src="${esc(str.slice(2))}" alt="">`;
+  if (str.startsWith('b:')) { const b = BANKS.find(x => x[0] === str.slice(2)); if (b) return `<span class="bk${b[1].length > 3 ? ' s' : ''}" style="background:${b[3]};color:${b[4]}">${esc(b[1])}</span>`; }
+  return esc(str.replace(/^e:/, ''));
+}
+function importImage(file, cb) {
+  const fr = new FileReader();
+  fr.onload = () => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 96; const x = c.getContext('2d'), m = Math.min(im.width, im.height) || 1;
+      x.drawImage(im, (im.width - m) / 2, (im.height - m) / 2, m, m, 0, 0, 96, 96); cb('i:' + c.toDataURL('image/png'));
+    };
+    im.onerror = () => toast('Could not read that image');
+    im.src = fr.result;
+  };
+  fr.readAsDataURL(file);
+}
+
+/* ---------- category tree ---------- */
+const catById = id => S.cats.find(c => c.id === id);
+const kids = (pid, kind) => S.cats.filter(c => (c.parentId || null) === (pid || null) && (!kind || c.kind === kind));
+function catPath(id) { const out = []; let c = catById(id), n = 0; while (c && n++ < 30) { out.unshift(c.name); c = catById(c.parentId); } return out; }
+const catPathStr = id => catPath(id).join(' › ') || 'Choose category';
+function descIds(id) { return [id].concat(...kids(id).map(k => descIds(k.id))); }
+function ensureRoot(kind) {
+  if (!kids(null, kind).length) S.cats.push({ id: uid(), parentId: null, kind, name: 'Other', icon: 'e:📦' });
+  return kids(null, kind).find(c => c.name === 'Other') || kids(null, kind)[0];
+}
+function seedCats() {
+  const add = (kind, list, pid) => list.forEach(([name, em, ch]) => { const id = uid(); S.cats.push({ id, parentId: pid, kind, name, icon: 'e:' + em }); if (ch) add(kind, ch, id); });
+  add('expense', SEED.expense, null); add('income', SEED.income, null);
+}
+function migrateCats() {
+  if (!S.cats.length) seedCats();
+  S.tx.forEach(t => {
+    if (t.catId && catById(t.catId)) return;
+    let c = S.cats.find(x => x.kind === t.type && !x.parentId && x.name === t.cat);
+    if (!c) { c = { id: uid(), parentId: null, kind: t.type, name: t.cat || 'Other', icon: 'e:📦' }; S.cats.push(c); }
+    t.catId = c.id;
+  });
+  ensureRoot('expense'); ensureRoot('income'); save();
+}
+const txCat = t => catById(t.catId) || { name: t.cat || 'Other', icon: 'e:📦' };
+
 /* ---------- header ---------- */
 function renderTop() {
   const l = S.live;
@@ -113,39 +167,59 @@ function renderTop() {
   $('#rateChip').innerHTML = stale ? `⚠ Rate <b>₹${l.rate.toFixed(2)}</b> is old · tap to set today's` : `1 AED = <b>₹${l.rate.toFixed(2)}</b> · today${l.manual ? ' (manual)' : ''}`;
   document.querySelectorAll('#viewSwitch button').forEach(b => b.classList.toggle('on', b.dataset.cur === S.view));
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  $('#fab').style.display = ['tx', 'debts', 'wallets'].includes(tab) ? '' : 'none';
+  $('#fab').style.display = ['tx', 'debts', 'wallets', 'cats'].includes(tab) ? '' : 'none';
 }
 
 /* ---------- views ---------- */
 function monthNav() {
   return `<div class="mnav"><button data-a="pm">‹</button><b>${monthLabel(ym)}</b><button data-a="nm">›</button></div>`;
 }
+function monthLoanItems(m) {
+  const pn = id => (S.people.find(p => p.id === id) || { name: '?' }).name;
+  const items = [];
+  S.loans.filter(l => l.date.startsWith(m)).forEach(l => items.push({ k: 'loan', id: l.id, date: l.date, ts: l.ts || 0, personId: l.personId, flow: l.kind === 'lent' ? -1 : 1,
+    amount: l.amount, cur: l.cur, icon: l.kind === 'lent' ? '📤' : '📥', title: (l.kind === 'lent' ? 'Loan given · ' : 'Debt taken · ') + pn(l.personId), sub: [l.title, l.wallet && walletName(l.wallet), l.note].filter(Boolean).join(' · ') }));
+  S.pays.filter(y => y.date.startsWith(m)).forEach(y => {
+    const l = S.loans.find(x => x.id === y.loanId); if (!l) return; const lent = l.kind === 'lent';
+    items.push({ k: 'pay', id: y.id, date: y.date, ts: y.ts || 0, personId: l.personId, flow: lent ? 1 : -1, amount: y.amount, cur: y.cur, icon: lent ? '✅' : '💸',
+      title: (lent ? 'Received from ' : 'Paid to ') + pn(l.personId), sub: [loanName(l), y.wallet && walletName(y.wallet), y.note].filter(Boolean).join(' · ') });
+  });
+  return items;
+}
 function vTx() {
   const list = monthTx(ym), inc = sumBy(list, 'income'), exp = sumBy(list, 'expense');
+  const li = monthLoanItems(ym), liv = x => conv(x.amount, x.cur, S.view, live());
+  const out = li.filter(x => x.flow < 0).reduce((a, x) => a + liv(x), 0), inn = li.filter(x => x.flow > 0).reduce((a, x) => a + liv(x), 0);
   let h = monthNav() + `<div class="card sum">
     <div><small>Income</small><b class="inc">${fmt(inc)}</b></div>
     <div><small>Expense</small><b class="exp">${fmt(exp)}</b></div>
-    <div><small>Balance</small><b>${fmt(inc - exp)}</b></div></div>`;
-  if (!list.length) return h + `<div class="card empty">No transactions this month.<br>Tap ＋ to add your first one.</div>`;
+    <div><small>Balance</small><b>${fmt(inc - exp)}</b></div></div>`
+    + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not counted in income or expense)</div>` : '');
+  const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
+  if (!items.length) return h + `<div class="card empty">No transactions this month.<br>Tap ＋ to add your first one.</div>`;
   let cur = '', body = '';
-  const flush = () => { if (body) h += `<div class="card">${body}</div>`; body = ''; };
-  list.forEach(t => {
-    if (t.date !== cur) {
-      cur = t.date;
-      const dayTotal = list.filter(x => x.date === cur).reduce((a, x) => a + (x.type === 'income' ? 1 : -1) * txVal(x), 0);
-      body += `<div class="day"><span>${new Date(cur + 'T00:00').toLocaleDateString('en', { weekday: 'short', day: 'numeric', month: 'short' })}</span><span>${fmt(dayTotal)}</span></div>`;
+  items.forEach(it => {
+    if (it.date !== cur) {
+      cur = it.date;
+      const day = list.filter(x => x.date === cur);
+      body += `<div class="day"><span>${new Date(cur + 'T00:00').toLocaleDateString('en', { weekday: 'short', day: 'numeric', month: 'short' })}</span><span>${day.length ? fmt(day.reduce((a, x) => a + (x.type === 'income' ? 1 : -1) * txVal(x), 0)) : ''}</span></div>`;
     }
-    const sign = t.type === 'income' ? '+' : '−';
+    if (it.k !== 'tx') {
+      const v = liv(it), sub = it.cur === S.view ? '' : fmt(it.amount, it.cur);
+      body += `<div class="row" data-a="${it.k === 'loan' ? 'ploan' : 'ppay'}" data-id="${it.id}" data-pid="${it.personId}">
+        <div class="ico">${it.icon}</div><div class="m"><div>${esc(it.title)}<span class="tag lock" style="background:#2b7de922;color:var(--blue)">🤝 ${it.k === 'loan' ? 'loan' : 'payment'}</span></div><small>${esc(it.sub)}</small></div>
+        <div class="a"><b class="${it.flow > 0 ? 'inc' : 'exp'}">${it.flow > 0 ? '+' : '−'}${fmt(v)}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
+      return;
+    }
+    const t = it.t, sign = t.type === 'income' ? '+' : '−';
     const sub = t.cur === S.view ? '' :
       isFrozen(t) ? `${fmt(t.amount, t.cur)} @ ${t.rate.toFixed(2)}` : `${fmt(t.amount, t.cur)} @ live ${live().toFixed(2)}`;
     body += `<div class="row" data-a="edit" data-id="${t.id}">
-      <div class="ico">${icon(t.type, t.cat)}</div>
-      <div class="m"><div>${esc(t.cat)}<span class="tag ${isFrozen(t) ? 'lock' : 'live'}">${isFrozen(t) ? '🔒 locked' : '↻ live'}</span></div><small>${esc(t.note || walletName(t.wallet))}</small></div>
+      <div class="ico">${ico(txCat(t).icon)}</div>
+      <div class="m"><div>${esc(txCat(t).name)}<span class="tag ${isFrozen(t) ? 'lock' : 'live'}">${isFrozen(t) ? '🔒 locked' : '↻ live'}</span></div><small>${esc([catPath(t.catId).slice(0, -1).join(' › '), t.note || walletName(t.wallet)].filter(Boolean).join(' · '))}</small></div>
       <div class="a"><b class="${t.type === 'income' ? 'inc' : 'exp'}">${sign}${fmt(txVal(t))}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   });
-  flush();
-  // day headers sit inside one card per month for compactness
-  return h;
+  return h + `<div class="card">${body}</div>`;
 }
 function walletBal(w) {
   // balance in wallet's own currency
@@ -159,7 +233,7 @@ function vWallets() {
   let total = 0, rows = '';
   S.wallets.forEach(w => {
     const b = walletBal(w), inView = conv(b, w.cur, S.view, live()); total += inView;
-    rows += `<div class="row" data-a="editw" data-id="${w.id}"><div class="ico">${w.cur === 'AED' ? '🇦🇪' : '🇮🇳'}</div>
+    rows += `<div class="row" data-a="editw" data-id="${w.id}"><div class="ico">${ico(w.icon || 'e:' + (w.cur === 'AED' ? '🇦🇪' : '🇮🇳'))}</div>
       <div class="m"><div>${esc(w.name)}</div><small>${w.cur} wallet</small></div>
       <div class="a"><b>${fmt(b, w.cur)}</b>${w.cur !== S.view ? `<small>≈ ${fmt(inView)}</small>` : ''}</div></div>`;
   });
@@ -213,10 +287,18 @@ function vDebts() {
 function vReports() {
   const list = monthTx(ym);
   const by = type => {
-    const m = {}; list.filter(t => t.type === type).forEach(t => m[t.cat] = (m[t.cat] || 0) + txVal(t));
-    const tot = Object.values(m).reduce((a, b) => a + b, 0);
-    return !tot ? '<div class="empty">No data.</div>' : Object.entries(m).sort((a, b) => b[1] - a[1]).map(([c, v]) =>
-      `<div class="cat"><div><span>${icon(type, c)} ${esc(c)}</span><b>${fmt(v)} · ${(v / tot * 100).toFixed(0)}%</b></div><div class="bar"><i style="width:${v / tot * 100}%;background:var(--${type === 'expense' ? 'red' : 'green'})"></i></div></div>`).join('');
+    const tot = {}; let unk = 0;
+    list.filter(t => t.type === type).forEach(t => {
+      const v = txVal(t); let c = catById(t.catId), n = 0; if (!c) { unk += v; return; }
+      while (c && n++ < 30) { tot[c.id] = (tot[c.id] || 0) + v; c = catById(c.parentId); }
+    });
+    const roots = kids(null, type).filter(c => tot[c.id]).sort((a, b) => tot[b.id] - tot[a.id]);
+    const all = roots.reduce((a, c) => a + tot[c.id], 0) + unk;
+    if (!all) return '<div class="empty">No data.</div>';
+    const sub = (pid, d) => kids(pid, type).filter(c => tot[c.id]).sort((a, b) => tot[b.id] - tot[a.id]).map(c => `<div class="srow" style="padding-left:${d * 16}px"><span><span class="ico xs">${ico(c.icon)}</span>${esc(c.name)}</span><b>${fmt(tot[c.id])}</b></div>${sub(c.id, d + 1)}`).join('');
+    const col = type === 'expense' ? 'red' : 'green';
+    return roots.map(c => `<div class="cat"><div><span><span class="ico xs">${ico(c.icon)}</span>${esc(c.name)}</span><b>${fmt(tot[c.id])} · ${(tot[c.id] / all * 100).toFixed(0)}%</b></div><div class="bar"><i style="width:${tot[c.id] / all * 100}%;background:var(--${col})"></i></div>${sub(c.id, 1)}</div>`).join('')
+      + (unk ? `<div class="cat"><div><span>Uncategorised</span><b>${fmt(unk)}</b></div></div>` : '');
   };
   let trend = '', mx = 1; const ms = [];
   for (let i = 5; i >= 0; i--) { const m = shiftMonth(ym, -i), l = monthTx(m), a = sumBy(l, 'income'), e = sumBy(l, 'expense'); ms.push([m, a, e]); mx = Math.max(mx, a, e); }
@@ -243,7 +325,7 @@ function vSettings() {
 
 function render() {
   renderTop();
-  $('#view').innerHTML = { tx: vTx, wallets: vWallets, debts: vDebts, reports: vReports, settings: vSettings }[tab]();
+  $('#view').innerHTML = { tx: vTx, wallets: vWallets, debts: vDebts, cats: vCats, reports: vReports, settings: vSettings }[tab]();
 }
 
 /* ---------- sheets (forms) ---------- */
@@ -253,14 +335,14 @@ const opts = (arr, sel) => arr.map(([v, l]) => `<option value="${esc(v)}"${v ===
 
 function txSheet(id) {
   const t = S.tx.find(x => x.id === id);
-  const f = t ? { ...t } : { type: 'expense', amount: '', cur: S.wallets[0].cur, date: today(), cat: CATS.expense[0][0], note: '', wallet: S.wallets[0].id, rate: null, locked: false };
+  const f = t ? { ...t } : { type: 'expense', amount: '', cur: S.wallets[0].cur, date: today(), catId: (kids(null, 'expense')[0] || {}).id, note: '', wallet: S.wallets[0].id, rate: null, locked: false };
   const rateTouched = { v: false };
   const needRate = () => f.type === 'expense' || f.locked;
   const draw = () => {
     sheet(`<div class="seg"><button class="e ${f.type === 'expense' ? 'on' : ''}" data-t="expense">Expense</button><button class="i ${f.type === 'income' ? 'on' : ''}" data-t="income">Income</button></div>
     <label>Amount</label><div class="amt"><input id="f_amt" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00"><select id="f_cur">${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
     <div class="hint" id="f_hint"></div>
-    <div class="two"><div><label>Category</label><select id="f_cat">${opts(CATS[f.type].map(c => [c[0], c[1] + ' ' + c[0]]), f.cat)}</select></div>
+    <div class="two"><div style="min-width:0"><label>Category</label><button type="button" class="iconbtn" id="f_cat"><span class="ico sm">${ico((catById(f.catId) || {}).icon)}</span><span class="cp">${esc(catPathStr(f.catId))}</span></button></div>
     <div><label>Date</label><input id="f_date" type="date" value="${f.date}"></div></div>
     <label>Wallet</label><select id="f_wal">${opts(S.wallets.map(w => [w.id, w.name]), f.wallet)}</select>
     <label>Note</label><input id="f_note" value="${esc(f.note)}" placeholder="Optional">
@@ -270,7 +352,7 @@ function txSheet(id) {
     hint();
   };
   const read = () => {
-    f.amount = $('#f_amt').value; f.cur = $('#f_cur').value; f.cat = $('#f_cat').value; f.date = $('#f_date').value || today();
+    f.amount = $('#f_amt').value; f.cur = $('#f_cur').value; f.date = $('#f_date').value || today();
     f.wallet = $('#f_wal').value; f.note = $('#f_note').value; if ($('#f_rate')) f.rate = parseFloat($('#f_rate').value) || null;
     if ($('#f_live')) f.locked = !$('#f_live').checked;
   };
@@ -297,14 +379,15 @@ function txSheet(id) {
   const sh = $('#sheet');
   sh.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.t) { read(); f.type = b.dataset.t; f.cat = CATS[f.type][0][0]; draw(); }
+    if (b.id === 'f_cat') { pickCat(f.type, f.catId, cid => { f.catId = cid; $('#f_cat').innerHTML = `<span class="ico sm">${ico(catById(cid).icon)}</span><span class="cp">${esc(catPathStr(cid))}</span>`; }); }
+    else if (b.dataset.t) { read(); f.type = b.dataset.t; f.catId = ensureRoot(f.type).id; draw(); }
     else if (b.dataset.x === 'close') closeSheet();
     else if (b.dataset.x === 'del') { if (ask(b)) { S.tx = S.tx.filter(x => x.id !== id); save(); closeSheet(); render(); } }
     else if (b.dataset.x === 'ok') {
       read(); const a = parseFloat(f.amount);
       if (!(a > 0)) return toast('Enter an amount greater than 0');
       if (needRate() && !rateTouched.v && f.date < today() && !S.rates[f.date]) { const r = await fetchRateForDate(f.date); if (r) f.rate = r; }
-      const rec = { id: t ? t.id : uid(), ts: t ? t.ts : Date.now(), type: f.type, amount: a, cur: f.cur, cat: f.cat, date: f.date, wallet: f.wallet, note: f.note.trim(),
+      const rec = { id: t ? t.id : uid(), ts: t ? t.ts : Date.now(), type: f.type, amount: a, cur: f.cur, cat: txCat(f).name, catId: f.catId, date: f.date, wallet: f.wallet, note: f.note.trim(),
         rate: needRate() ? (f.rate || rateFor(f.date)) : rateFor(f.date), locked: f.type === 'income' && f.locked };
       S.tx = t ? S.tx.map(x => x.id === id ? rec : x) : [...S.tx, rec];
       ym = rec.date.slice(0, 7); save(); closeSheet(); render();
@@ -497,19 +580,141 @@ function paySheet(id, personId, loanId) {
   };
 }
 
+/* ---------- second-layer sheet (pickers) ---------- */
+function sheet2(html) { $('#sheet2').innerHTML = html; $('#modal2').hidden = false; }
+function closeSheet2() { $('#modal2').hidden = true; }
+
+function pickIcon(cur, cb) {
+  const bankTab = g => BANKS.filter(b => b[5] === g).map(b => 'b:' + b[0]);
+  const tabs = [['Mine', () => S.myIcons], ['Indian banks', () => bankTab('in')], ['UAE banks', () => bankTab('ae')], ['Pay & transfer', () => bankTab('pay')], ...EMOJI_GROUPS.map(([n, l]) => [n, () => l.map(e => 'e:' + e)])];
+  let cur_ = cur, tab_ = cur && cur.startsWith('i:') ? 0 : cur && cur.startsWith('b:') ? (BANKS.find(b => 'b:' + b[0] === cur) || [0, 0, 0, 0, 0, 'in'])[5] === 'ae' ? 2 : (BANKS.find(b => 'b:' + b[0] === cur) || [])[5] === 'pay' ? 3 : 1 : 4;
+  if (tab_ === 0 && !S.myIcons.length) tab_ = 4;
+  const grid = () => {
+    const items = tabs[tab_][1](), bank = tab_ >= 1 && tab_ <= 3;
+    return (bank ? '<div class="hint" style="margin:0 0 10px">Colour badges with the bank’s initials, not official logos. For a real logo, tap “Import image”.</div>' : '')
+      + (items.length ? `<div class="tiles">${items.map(i => `<div class="tilew"><button type="button" class="tile${i === cur_ ? ' on' : ''}" data-ic="${esc(i)}" title="${esc(i.startsWith('b:') ? (BANKS.find(b => 'b:' + b[0] === i) || [0, 0, ''])[2] : '')}"><span class="ico">${ico(i)}</span></button>${tab_ === 0 ? `<span class="del" data-delic="${esc(i)}">×</span>` : ''}</div>`).join('')}</div>`
+        : '<div class="empty">No imported images yet.<br>Tap “Import image” below.</div>');
+  };
+  const draw = () => {
+    sheet2(`<h3>Choose an icon</h3>
+    <div class="chips tabs">${tabs.map((t, i) => `<button type="button" data-tb="${i}" class="${i === tab_ ? 'on' : ''}">${esc(t[0])}</button>`).join('')}</div>
+    <div id="ic_grid">${grid()}</div>
+    <label>Or type / paste any emoji</label><div class="amt" style="grid-template-columns:1fr 90px"><input id="ic_t" placeholder="😀"><button type="button" class="btn p" data-x="use">Use</button></div>
+    <div class="btns"><button type="button" class="btn" data-x="imp">📷 Import image</button><button type="button" class="btn" data-x="close">Close</button></div>`);
+    const act = $('#sheet2 .chips .on'); if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
+  };
+  draw();
+  $('#sheet2').onclick = e => {
+    const t = e.target.closest('[data-tb]'), i = e.target.closest('[data-ic]'), d = e.target.closest('[data-delic]'), b = e.target.closest('[data-x]');
+    if (t) { tab_ = +t.dataset.tb; return draw(); }
+    if (d) { S.myIcons = S.myIcons.filter(x => x !== d.dataset.delic); save(); $('#ic_grid').innerHTML = grid(); return; }
+    if (i) { cb(i.dataset.ic); return closeSheet2(); }
+    if (!b) return;
+    if (b.dataset.x === 'close') return closeSheet2();
+    if (b.dataset.x === 'use') { const v = $('#ic_t').value.trim(); if (!v) return toast('Type or paste an emoji first'); cb('e:' + v); return closeSheet2(); }
+    if (b.dataset.x === 'imp') {
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+      inp.onchange = () => inp.files[0] && importImage(inp.files[0], v => { S.myIcons = [v, ...S.myIcons.filter(x => x !== v)].slice(0, 60); save(); cb(v); closeSheet2(); toast('Image added to “Mine”'); });
+      inp.click();
+    }
+  };
+}
+
+function pickCat(kind, curId, cb) {
+  let q = '';
+  const rows = () => {
+    const out = [], ql = q.trim().toLowerCase();
+    const walk = (pid, d) => kids(pid, kind).forEach(c => {
+      const path = catPathStr(c.id);
+      if (!ql || path.toLowerCase().includes(ql)) out.push(`<div class="trow pick${c.id === curId ? ' sel' : ''}" data-pc="${c.id}" style="padding-left:${(ql ? 0 : d) * 20 + 6}px"><div class="ico sm">${ico(c.icon)}</div><div class="m"><div>${esc(ql ? path : c.name)}</div></div></div>`);
+      walk(c.id, d + 1);
+    });
+    walk(null, 0);
+    return out.join('') || '<div class="empty">No category found.</div>';
+  };
+  sheet2(`<h3>Choose ${kind} category</h3><input id="pc_q" placeholder="Search…" style="margin-bottom:8px"><div id="pc_l">${rows()}</div>
+    <div class="hint">Need a new one or a sub-category? Add it in the <b>Categories</b> tab.</div><div class="btns"><button type="button" class="btn" data-x="close">Close</button></div>`);
+  $('#sheet2').oninput = e => { if (e.target.id === 'pc_q') { q = e.target.value; $('#pc_l').innerHTML = rows(); } };
+  $('#sheet2').onclick = e => {
+    const r = e.target.closest('[data-pc]'); if (r) { cb(r.dataset.pc); return closeSheet2(); }
+    if (e.target.closest('[data-x=close]')) closeSheet2();
+  };
+}
+
+let catKind = 'expense'; const catOpen = new Set();
+function vCats() {
+  const rec = (pid, d) => kids(pid, catKind).map(c => {
+    const k = kids(c.id), open = catOpen.has(c.id), n = S.tx.filter(t => descIds(c.id).includes(t.catId)).length;
+    return `<div class="trow" style="padding-left:${d * 20}px">${k.length ? `<button class="chev" data-a="tog" data-id="${c.id}">${open ? '▾' : '▸'}</button>` : '<span class="chev"></span>'}
+      <div class="ico sm">${ico(c.icon)}</div><div class="m" data-a="editcat" data-id="${c.id}"><div>${esc(c.name)}</div><small>${n} ${n === 1 ? 'entry' : 'entries'}${k.length ? ` · ${k.length} sub` : ''}</small></div>
+      <button class="plus" data-a="addsub" data-id="${c.id}" aria-label="Add sub-category">＋</button></div>${open ? rec(c.id, d + 1) : ''}`;
+  }).join('');
+  return `<h2>Categories</h2>
+  <div class="chips"><button data-a="ckind" data-k="expense" class="${catKind === 'expense' ? 'on' : ''}">Expense</button><button data-a="ckind" data-k="income" class="${catKind === 'income' ? 'on' : ''}">Income</button>
+  <button data-a="expandall">Expand all</button><button data-a="collapseall">Collapse all</button></div>
+  <div class="card">${rec(null, 0)}</div>
+  <div class="hint">Tap a row to edit or move it. Tap ＋ to add a sub-category inside it. You can go as deep as you like.</div>`;
+}
+
+function catSheet(id, parentId) {
+  const c = catById(id);
+  const f = c ? { ...c } : { parentId: parentId || null, kind: parentId ? catById(parentId).kind : catKind, name: '', icon: 'e:📁' };
+  const bad = c ? descIds(id) : [];
+  const draw = () => {
+    const popts = ['<option value="">— Top level —</option>'];
+    const walk = (pid, d) => kids(pid, f.kind).forEach(k => { if (bad.includes(k.id)) return; popts.push(`<option value="${k.id}"${k.id === f.parentId ? ' selected' : ''}>${'\u00A0\u00A0'.repeat(d)}${d ? '└ ' : ''}${esc(k.name)}</option>`); walk(k.id, d + 1); });
+    walk(null, 0);
+    sheet(`<h3>${c ? 'Edit' : 'New'} ${f.parentId ? 'sub-category' : 'category'}</h3>
+    ${!c && !f.parentId ? `<div class="seg"><button class="e ${f.kind === 'expense' ? 'on' : ''}" data-kd="expense">Expense</button><button class="i ${f.kind === 'income' ? 'on' : ''}" data-kd="income">Income</button></div>` : ''}
+    <label>Name</label><input id="c_n" value="${esc(f.name)}" placeholder="e.g. Groceries">
+    <label>Icon</label><button type="button" class="iconbtn" id="c_ic"><span class="ico sm">${ico(f.icon)}</span><span class="cp">Choose icon (banks, shopping, emoji, your image)</span></button>
+    <label>Inside</label><select id="c_p">${popts.join('')}</select>
+    <div class="hint" id="c_h"></div>
+    <div class="btns">${c ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+    hint();
+  };
+  const hint = () => { const p = f.parentId ? catPath(f.parentId).join(' › ') + ' › ' : ''; $('#c_h').innerHTML = `Will appear as: <b>${esc(p + (($('#c_n').value || f.name).trim() || '…'))}</b>${c ? '<br>Deleting moves its sub-categories and transactions up one level.' : ''}`; };
+  const read = () => { f.name = $('#c_n').value; f.parentId = $('#c_p').value || null; };
+  draw();
+  const sh = $('#sheet');
+  sh.oninput = e => { if (e.target.id === 'c_n' || e.target.id === 'c_p') { read(); hint(); } };
+  sh.onclick = e => {
+    if (e.target.closest('#c_ic')) return pickIcon(f.icon, v => { f.icon = v; $('#c_ic .ico').innerHTML = ico(v); });
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.kd) { read(); f.kind = b.dataset.kd; f.parentId = null; return draw(); }
+    const x = b.dataset.x; if (!x) return;
+    if (x === 'close') return closeSheet();
+    if (x === 'del') {
+      if (!ask(b)) return;
+      const up = c.parentId || null, target = up || ensureRoot(c.kind).id;
+      kids(id).forEach(k => k.parentId = up);
+      S.tx.forEach(t => { if (t.catId === id) t.catId = target; });
+      S.cats = S.cats.filter(z => z.id !== id); ensureRoot(c.kind); save(); closeSheet(); return render();
+    }
+    read(); const name = f.name.trim(); if (!name) return toast('Enter a name');
+    if (kids(f.parentId, f.kind).some(k => k.id !== id && k.name.toLowerCase() === name.toLowerCase())) return toast('This name already exists here');
+    if (c) S.cats = S.cats.map(z => z.id === id ? { ...z, name, icon: f.icon, parentId: f.parentId } : z);
+    else { S.cats.push({ id: uid(), parentId: f.parentId, kind: f.kind, name, icon: f.icon }); if (f.parentId) catOpen.add(f.parentId); }
+    catKind = f.kind; save(); closeSheet(); render();
+  };
+}
+
 function walletSheet(id) {
   const w = S.wallets.find(x => x.id === id) || { name: '', cur: 'AED', initial: 0 };
+  let wIc = w.icon || '';
   sheet(`<h3>${id ? 'Edit' : 'New'} wallet</h3><label>Name</label><input id="w_n" value="${esc(w.name)}">
+   <label>Icon (bank logo, emoji or your own image)</label><button type="button" class="iconbtn" id="w_ic"><span class="ico sm">${ico(wIc || 'e:👛')}</span><span class="cp">Choose icon</span></button>
    <div class="two"><div><label>Currency</label><select id="w_c" ${id ? 'disabled' : ''}>${opts([['AED', 'AED'], ['INR', 'INR']], w.cur)}</select></div><div><label>Starting balance</label><input id="w_i" type="number" step="any" value="${w.initial}"></div></div>
    <div class="btns">${id && S.wallets.length > 1 ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
   $('#sheet').oninput = null;
   $('#sheet').onclick = e => {
+    if (e.target.closest('#w_ic')) return pickIcon(wIc || 'e:👛', v => { wIc = v; $('#w_ic .ico').innerHTML = ico(v); });
     const x = e.target.dataset.x; if (!x) return;
     if (x === 'close') return closeSheet();
     if (x === 'del') { if (!ask(e.target)) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); S.loans.forEach(l => { if (l.wallet === id) l.wallet = null; }); S.pays.forEach(p => { if (p.wallet === id) p.wallet = null; }); }
     else {
       const name = $('#w_n').value.trim(); if (!name) return toast('Enter a name');
-      const rec = { id: id || uid(), name, cur: $('#w_c').value, initial: parseFloat($('#w_i').value) || 0 };
+      const rec = { id: id || uid(), name, cur: $('#w_c').value, initial: parseFloat($('#w_i').value) || 0, icon: wIc || undefined };
       S.wallets = id ? S.wallets.map(z => z.id === id ? rec : z) : [...S.wallets, rec];
     }
     save(); closeSheet(); render();
@@ -524,18 +729,27 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('click', e => {
   if (e.target.id === 'modal') return closeSheet();
+  if (e.target.id === 'modal2') return closeSheet2();
   if (e.target.closest('#rateChip')) { tab = 'settings'; return render(); }
   const cur = e.target.closest('#viewSwitch button');
   if (cur) { S.view = cur.dataset.cur; save(); return render(); }
   const nav = e.target.closest('#nav button');
   if (nav) { tab = nav.dataset.tab; return render(); }
-  if (e.target.closest('#fab')) return tab === 'debts' ? loanSheet() : tab === 'wallets' ? walletSheet() : txSheet();
+  if (e.target.closest('#fab')) return tab === 'cats' ? catSheet() : tab === 'debts' ? loanSheet() : tab === 'wallets' ? walletSheet() : txSheet();
   const el = e.target.closest('[data-a]'); if (!el) return;
   const a = el.dataset.a, id = el.dataset.id;
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
   else if (a === 'edit') txSheet(id);
+  else if (a === 'tog') { catOpen.has(id) ? catOpen.delete(id) : catOpen.add(id); render(); }
+  else if (a === 'editcat') catSheet(id);
+  else if (a === 'addsub') catSheet(null, id);
+  else if (a === 'ckind') { catKind = el.dataset.k; render(); }
+  else if (a === 'expandall') { S.cats.forEach(c => catOpen.add(c.id)); render(); }
+  else if (a === 'collapseall') { catOpen.clear(); render(); }
   else if (a === 'person') openPerson(id);
+  else if (a === 'ploan') openPerson(el.dataset.pid);
+  else if (a === 'ppay') paySheet(id, el.dataset.pid);
   else if (a === 'newperson') personSheet();
   else if (a === 'dismissSkipped') { S.skipped = []; save(); render(); }
   else if (a === 'dfilter') { dFilter = el.dataset.f; render(); }
@@ -579,6 +793,7 @@ function migrateLedger() {
   S.ledger = []; save();
 }
 migrateLedger();
+migrateCats();
 render();
 fetchRate();
 if (false && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

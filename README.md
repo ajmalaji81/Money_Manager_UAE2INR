@@ -7,6 +7,9 @@ A Money Lover–style money manager that works on web and mobile (installable PW
 ## Features
 - Transactions (income / expense) by month, grouped by day, with categories and wallets
 - Wallets (AED and INR), person-wise Loans & Debts (who owes me / who I owe, with payback history), Reports, Backup (export/import JSON)
+- **Category tree**: unlimited levels (category › sub › sub-sub), add/edit/move/delete
+- **Icons**: ~400 emoji (incl. shopping sets), Indian & UAE bank colour badges, and import your own image
+- Loans, debts and their payments also appear in the Transactions list
 - **AED / INR switch** in the header: show every value in either currency
 
 ## How the exchange rate works

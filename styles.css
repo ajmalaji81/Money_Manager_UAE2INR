@@ -78,3 +78,21 @@ input,select{width:100%;padding:11px;border-radius:10px;border:1px solid var(--l
 .seg.g4 button.on.i{background:var(--green)}
 .loan{border:1px solid var(--line);border-radius:12px;padding:6px 10px 10px;margin-bottom:10px}.loan .row{border-top:0}
 .prow{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mut);padding:6px 4px;border-top:1px dashed var(--line);cursor:pointer}.prow b{color:var(--tx);white-space:nowrap}
+
+.ico{overflow:hidden}.ico img,.ico .bk{width:100%;height:100%;object-fit:cover}
+.bk{display:grid;place-items:center;font-weight:800;font-size:11px;letter-spacing:-.3px;text-align:center;line-height:1}.bk.s{font-size:8.5px}
+.ico.sm{width:36px;height:36px;font-size:18px}.ico.xs{display:inline-grid;width:22px;height:22px;font-size:12px;vertical-align:middle;margin-right:6px}.ico.xs .bk{font-size:6.5px}.ico.xs .bk.s{font-size:5px}
+.modal.m2{z-index:26}
+.iconbtn{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);text-align:left;min-width:0}
+.iconbtn .cp{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips.tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.chips.tabs button{white-space:nowrap;flex:none}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:8px;margin-bottom:6px}
+.tilew{position:relative}.tile{width:100%;aspect-ratio:1;padding:4px;border:2px solid transparent;border-radius:12px;background:var(--bg);display:grid;place-items:center}
+.tile .ico{width:100%;height:100%;font-size:24px;background:none}.tile.on{border-color:var(--green)}
+.tilew .del{position:absolute;top:-4px;right:-4px;width:18px;height:18px;border-radius:50%;background:var(--red);color:#fff;font-size:13px;display:grid;place-items:center;cursor:pointer}
+.trow{display:flex;align-items:center;gap:8px;padding:8px 4px;border-top:1px solid var(--line)}.trow:first-child{border-top:0}
+.trow .m{flex:1;min-width:0;cursor:pointer}.trow .m small{color:var(--mut)}
+.chev{width:26px;height:26px;border:0;background:none;color:var(--mut);flex:none;font-size:14px}
+.plus{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:var(--card);flex:none;font-size:16px}
+.trow.pick{cursor:pointer}.trow.pick.sel{background:color-mix(in srgb,var(--green) 14%,transparent);border-radius:10px}
+.srow{display:flex;justify-content:space-between;font-size:13px;color:var(--mut);padding:3px 0}.srow b{color:var(--tx);font-weight:600}
