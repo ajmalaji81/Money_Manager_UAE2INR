@@ -10,6 +10,7 @@ A Money Lover–style money manager that works on web and mobile (installable PW
 - **Category tree**: unlimited levels (category › sub › sub-sub), add/edit/move/delete
 - **Icons**: ~400 emoji (incl. shopping sets), Indian & UAE bank colour badges, and import your own image
 - Loans, debts and their payments also appear in the Transactions list
+- **Design**: light / dark / auto mode, 12 accent colours + any custom colour, animated charts and numbers
 - **AED / INR switch** in the header: show every value in either currency
 
 ## How the exchange rate works

@@ -29,6 +29,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 /* ---------- state ---------- */
 const defaults = () => ({
   view: 'INR',
+  theme: { mode: 'auto', accent: '#2fb44a' },
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
@@ -137,6 +138,50 @@ const monthTx = m => S.tx.filter(t => t.date.startsWith(m)).sort((a, b) => b.dat
 const sumBy = (list, type) => list.filter(t => t.type === type).reduce((a, t) => a + txVal(t), 0);
 const walletName = id => (S.wallets.find(w => w.id === id) || { name: '—' }).name;
 
+/* ---------- theme ---------- */
+const ACCENTS = ['#2fb44a', '#2b7de9', '#7c4dff', '#e5484d', '#f59e0b', '#14b8a6', '#ec4899', '#0ea5e9', '#f97316', '#64748b', '#111827', '#84cc16'];
+function lum(hex) {
+  const n = parseInt(hex.slice(1), 16), c = [n >> 16 & 255, n >> 8 & 255, n & 255].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
+  return .2126 * c[0] + .7152 * c[1] + .0722 * c[2];
+}
+function applyTheme() {
+  const t = S.theme || { mode: 'auto', accent: '#2fb44a' }, r = document.documentElement;
+  if (t.mode === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', t.mode);
+  const on = lum(t.accent) > .38 ? '#111' : '#fff';
+  r.style.setProperty('--accent', t.accent); r.style.setProperty('--on-accent', on);
+  try { localStorage.setItem('mm_theme', JSON.stringify({ mode: t.mode, accent: t.accent, on })); } catch (e) {}
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t.accent;
+  const b = $('#themeBtn'); if (b) b.textContent = { auto: '🌓', light: '☀️', dark: '🌙' }[t.mode];
+}
+
+/* ---------- animated numbers & charts ---------- */
+const lastVals = {};
+function cnt(key, v, tag = 'b') { return `<${tag} class="cnt" data-k="${key}" data-v="${v}">${fmt(v)}</${tag}>`; }
+function animateCounts() {
+  const rm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.querySelectorAll('.cnt').forEach(el => {
+    const to = +el.dataset.v, k = el.dataset.k + '|' + S.view, from = lastVals[k] ?? 0; lastVals[k] = to;
+    if (rm || from === to) return;
+    const t0 = performance.now(), D = 700;
+    const step = t => { const p = Math.min(1, (t - t0) / D), e = 1 - Math.pow(1 - p, 3); el.textContent = fmt(from + (to - from) * e); if (p < 1 && el.isConnected) requestAnimationFrame(step); else el.textContent = fmt(to); };
+    requestAnimationFrame(step);
+  });
+}
+function hero(label, key, val, a, b) {
+  return `<div class="hero"><small>${label}</small><span class="big">${cnt(key, val, 'span')}</span>${a ? `<div class="pair"><div class="pl"><small>${a[0]}</small>${cnt(key + 'a', a[1])}</div><div class="pl"><small>${b[0]}</small>${cnt(key + 'b', b[1])}</div></div>` : ''}</div>`;
+}
+const PAL = ['#5b8cff', '#ff6b70', '#f5a524', '#34c38f', '#a66cff', '#14b8a6', '#ec4899', '#8a94a6'];
+function donut(items, total, label) {
+  const R = 54, C = 2 * Math.PI * R; let off = 0;
+  const segs = items.map(it => { const len = it.value / total * C; const c = `<circle class="seg" r="${R}" cx="70" cy="70" fill="none" stroke="${it.color}" stroke-width="18" data-len="${len}" data-c="${C}" stroke-dasharray="0 ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"><title>${esc(it.name)}: ${fmt(it.value)}</title></circle>`; off += len; return c; }).join('');
+  return `<svg viewBox="0 0 140 140" class="donut" role="img" aria-label="${esc(label)}"><circle r="${R}" cx="70" cy="70" fill="none" stroke="var(--line)" stroke-width="18"/>${segs}<text x="70" y="66" text-anchor="middle" class="dt1">${esc(label)}</text><text x="70" y="83" text-anchor="middle" class="dt2">${fmt(total)}</text></svg>`;
+}
+function animateDonuts() {
+  const go = () => document.querySelectorAll('.donut .seg').forEach(c => { const l = +c.dataset.len, C = +c.dataset.c, gap = l > 6 ? 2 : 0; c.setAttribute('stroke-dasharray', `${Math.max(0, l - gap)} ${C - l + gap}`); });
+  requestAnimationFrame(() => requestAnimationFrame(go));
+}
+const ILLU = '<svg viewBox="0 0 120 90" fill="none"><rect x="14" y="26" width="92" height="52" rx="12" fill="var(--card2)" stroke="var(--line)" stroke-width="2"/><path d="M14 40h92" stroke="var(--line)" stroke-width="2"/><rect x="72" y="50" width="34" height="19" rx="9.5" fill="var(--accent)"/><circle cx="83" cy="59.5" r="3" fill="var(--on-accent)"/><circle cx="36" cy="14" r="8" fill="var(--amber)"/><circle cx="60" cy="9" r="5" fill="var(--accent)" opacity=".55"/></svg>';
+
 /* ---------- icons ---------- */
 function ico(str) {
   str = str || 'e:📦';
@@ -192,6 +237,7 @@ function renderTop() {
   document.querySelectorAll('#viewSwitch button').forEach(b => b.classList.toggle('on', b.dataset.cur === S.view));
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   { const sy = $('#sync'); if (sy) renderSync(sy); }
+  $('#viewSwitch').dataset.cur = S.view;
   $('#fab').style.display = ['tx', 'debts', 'wallets', 'cats'].includes(tab) ? '' : 'none';
 }
 
@@ -215,13 +261,10 @@ function vTx() {
   const list = monthTx(ym), inc = sumBy(list, 'income'), exp = sumBy(list, 'expense');
   const li = monthLoanItems(ym), liv = x => conv(x.amount, x.cur, S.view, live());
   const out = li.filter(x => x.flow < 0).reduce((a, x) => a + liv(x), 0), inn = li.filter(x => x.flow > 0).reduce((a, x) => a + liv(x), 0);
-  let h = monthNav() + `<div class="card sum">
-    <div><small>Income</small><b class="inc">${fmt(inc)}</b></div>
-    <div><small>Expense</small><b class="exp">${fmt(exp)}</b></div>
-    <div><small>Balance</small><b>${fmt(inc - exp)}</b></div></div>`
+  let h = monthNav() + hero('Balance this month', 'tb', inc - exp, ['Income ↑', inc], ['Expense ↓', exp])
     + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not counted in income or expense)</div>` : '');
   const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
-  if (!items.length) return h + `<div class="card empty">No transactions this month.<br>Tap ＋ to add your first one.</div>`;
+  if (!items.length) return h + `<div class="card empty">${ILLU}<br>No transactions this month.<br>Tap ＋ to add your first one.</div>`;
   let cur = '', body = '';
   items.forEach(it => {
     if (it.date !== cur) {
@@ -232,7 +275,7 @@ function vTx() {
     if (it.k !== 'tx') {
       const v = liv(it), sub = it.cur === S.view ? '' : fmt(it.amount, it.cur);
       body += `<div class="row" data-a="${it.k === 'loan' ? 'ploan' : 'ppay'}" data-id="${it.id}" data-pid="${it.personId}">
-        <div class="ico">${it.icon}</div><div class="m"><div>${esc(it.title)}<span class="tag lock" style="background:#2b7de922;color:var(--blue)">🤝 ${it.k === 'loan' ? 'loan' : 'payment'}</span></div><small>${esc(it.sub)}</small></div>
+        <div class="ico">${it.icon}</div><div class="m"><div><span class="nm">${esc(it.title)}</span><span class="tag lock" style="background:#2b7de922;color:var(--blue)">🤝 ${it.k === 'loan' ? 'loan' : 'payment'}</span></div><small>${esc(it.sub)}</small></div>
         <div class="a"><b class="${it.flow > 0 ? 'inc' : 'exp'}">${it.flow > 0 ? '+' : '−'}${fmt(v)}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
       return;
     }
@@ -241,7 +284,7 @@ function vTx() {
       isFrozen(t) ? `${fmt(t.amount, t.cur)} @ ${t.rate.toFixed(2)}` : `${fmt(t.amount, t.cur)} @ live ${live().toFixed(2)}`;
     body += `<div class="row" data-a="edit" data-id="${t.id}">
       <div class="ico">${ico(txCat(t).icon)}</div>
-      <div class="m"><div>${esc(txCat(t).name)}<span class="tag ${isFrozen(t) ? 'lock' : 'live'}">${isFrozen(t) ? '🔒 locked' : '↻ live'}</span></div><small>${esc([catPath(t.catId).slice(0, -1).join(' › '), t.note || walletName(t.wallet)].filter(Boolean).join(' · '))}</small></div>
+      <div class="m"><div><span class="nm">${esc(txCat(t).name)}</span><span class="tag ${isFrozen(t) ? 'lock' : 'live'}">${isFrozen(t) ? '🔒 locked' : '↻ live'}</span></div><small>${esc([catPath(t.catId).slice(0, -1).join(' › '), t.note || walletName(t.wallet)].filter(Boolean).join(' · '))}</small></div>
       <div class="a"><b class="${t.type === 'income' ? 'inc' : 'exp'}">${sign}${fmt(txVal(t))}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   });
   return h + `<div class="card">${body}</div>`;
@@ -262,7 +305,7 @@ function vWallets() {
       <div class="m"><div>${esc(w.name)}</div><small>${w.cur} wallet</small></div>
       <div class="a"><b>${fmt(b, w.cur)}</b>${w.cur !== S.view ? `<small>≈ ${fmt(inView)}</small>` : ''}</div></div>`;
   });
-  return `<h2>Wallets</h2><div class="card sum" style="grid-template-columns:1fr"><div><small>Total (today's rate)</small><b>${fmt(total)}</b></div></div><div class="card">${rows}</div>`;
+  return `<h2>Wallets</h2>${hero("Total balance · today's rate", 'wt', total)}<div class="card">${rows}</div>`;
 }
 const loanName = l => l.title || (l.kind === 'lent' ? 'Loan given' : 'Debt taken');
 const r2n = n => Math.round(n * 100) / 100;
@@ -304,7 +347,7 @@ function vDebts() {
     ${S.skipped.map(e => `<div class="row" style="cursor:default"><div class="m"><div>${esc((S.people.find(p => p.id === e.personId) || { name: '?' }).name)}</div><small>${e.kind === 'got' ? 'They paid me' : 'I paid them'} · ${e.date}</small></div><div class="a"><b>${fmt(e.amount, e.cur)}</b></div></div>`).join('')}
     <div class="btns"><button class="btn" data-a="dismissSkipped">Dismiss</button></div></div>` : '';
   return `<h2>Loans &amp; Debts</h2>
-  <div class="card sum"><div><small>They owe me</small><b class="inc">${fmt(owed)}</b></div><div><small>I owe</small><b class="exp">${fmt(owe)}</b></div><div><small>Net</small><b>${fmt(owed - owe)}</b></div></div>${sk}
+  ${hero('Net position', 'dn', owed - owe, ['They owe me', owed], ['I owe', owe])}${sk}
   <div class="chips">${chip('all', 'Everyone')}${chip('owed', '📤 They owe me')}${chip('owe', '📥 I owe')}<button data-a="newperson">＋ Person</button></div>
   <input id="dq" placeholder="Search person…" value="${esc(dQuery)}" style="margin-bottom:12px">
   <div class="card" id="plist">${plist()}</div>`;
@@ -327,9 +370,14 @@ function vReports() {
   };
   let trend = '', mx = 1; const ms = [];
   for (let i = 5; i >= 0; i--) { const m = shiftMonth(ym, -i), l = monthTx(m), a = sumBy(l, 'income'), e = sumBy(l, 'expense'); ms.push([m, a, e]); mx = Math.max(mx, a, e); }
-  trend = ms.map(([m, a, e]) => `<div class="cat"><div><span>${monthLabel(m)}</span><span class="inc">${fmt(a)}</span> <span class="exp">${fmt(e)}</span></div>
-    <div class="bar"><i style="width:${a / mx * 100}%;background:var(--green)"></i></div><div class="bar"><i style="width:${e / mx * 100}%"></i></div></div>`).join('');
-  return monthNav() + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>Last 6 months (income / expense)</h3>${trend}</div>`;
+  const cols = ms.map(([m, a, e], i) => `<div class="vb"><div class="vbars" style="--i:${i}"><i class="up" style="height:${a / mx * 100}%" title="Income ${fmt(a)}"></i><i class="dn" style="height:${e / mx * 100}%" title="Expense ${fmt(e)}"></i></div><small>${new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleString('en', { month: 'short' })}</small></div>`).join('');
+  const rt = {}; list.filter(t => t.type === 'expense').forEach(t => { let c = catById(t.catId), n = 0, r = null; while (c && n++ < 30) { r = c; c = catById(c.parentId); } const k = r ? r.id : '?'; rt[k] = (rt[k] || 0) + txVal(t); });
+  let items = Object.entries(rt).map(([id, v]) => ({ name: id === '?' ? 'Uncategorised' : catById(id).name, value: v })).sort((a, b) => b.value - a.value);
+  if (items.length > 6) { const rest = items.slice(5).reduce((a, x) => a + x.value, 0); items = items.slice(0, 5).concat({ name: 'Other', value: rest }); }
+  items.forEach((x, i) => x.color = PAL[i % PAL.length]);
+  const tot = items.reduce((a, x) => a + x.value, 0);
+  const dn = tot ? `<div class="card"><h3>Where your money went</h3><div class="donutwrap">${donut(items, tot, 'Spent')}<div class="legend">${items.map(x => `<div><i style="background:${x.color}"></i><span>${esc(x.name)}</span><b>${(x.value / tot * 100).toFixed(0)}%</b></div>`).join('')}</div></div></div>` : '';
+  return monthNav() + dn + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>Last 6 months</h3><div class="vb-wrap">${cols}</div><div class="lg2"><span><i style="background:var(--green)"></i>Income</span><span><i style="background:var(--red)"></i>Expense</span></div></div>`;
 }
 function vSettings() {
   const hist = Object.keys(S.rates).sort().reverse().slice(0, 10).map(k => `<div class="row" style="cursor:default"><div class="m">${k}</div><div class="a">1 AED = ₹ <input data-rd="${k}" type="number" step="any" value="${S.rates[k]}" style="width:100px;padding:6px;text-align:right"></div></div>`).join('');
@@ -340,7 +388,11 @@ function vSettings() {
        <div class="btns"><button class="btn d" data-a="logoutwipe">Log out and erase data on this device</button></div>
        <div class="hint">Your data is saved to your account automatically after every change.</div></div>`
     : `<div class="card"><h3>Account</h3><div class="hint" style="margin:0 0 8px">Not logged in. Your data is saved only in this browser.</div><div class="btns"><button class="btn p" data-a="login">Log in</button><button class="btn" data-a="register">Create account</button></div></div>`;
-  return `<h2>Settings</h2>${acct}
+  const th = S.theme || {};
+  const look = `<div class="card"><h3>Appearance</h3><label>Mode</label><div class="seg">${[['auto', '🌓 Auto'], ['light', '☀️ Light'], ['dark', '🌙 Dark']].map(([m, l]) => `<button class="${th.mode === m ? 'on a' : ''}" data-a="tmode" data-m="${m}">${l}</button>`).join('')}</div>
+    <label>Accent colour</label><div class="swatches">${ACCENTS.map(c => `<button class="sw${th.accent === c ? ' on' : ''}" data-a="taccent" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}<div class="sw custom" title="Pick any colour"><input type="color" id="t_custom" value="${th.accent || '#2fb44a'}"></div></div>
+    <div class="hint">Auto follows your phone's light or dark setting. The accent colour changes buttons, highlights and cards everywhere.</div></div>`;
+  return `<h2>Settings</h2>${look}${acct}
   <div class="card"><h3>Today's AED → INR rate</h3>
     <div class="two"><input id="s_rate" type="number" step="any" value="${live()}"><button class="btn p" data-a="setrate">Save manual rate</button></div>
     <div class="btns"><button class="btn" data-a="refresh">↻ Fetch live rate now</button></div>
@@ -355,9 +407,14 @@ function vSettings() {
   <div class="hint">Reset erases this device and, if you are logged in, your saved account copy too.</div></div>`;
 }
 
+let enterNext = true;
 function render() {
   renderTop();
-  $('#view').innerHTML = { tx: vTx, wallets: vWallets, debts: vDebts, cats: vCats, reports: vReports, settings: vSettings }[tab]();
+  const v = $('#view');
+  v.innerHTML = { tx: vTx, wallets: vWallets, debts: vDebts, cats: vCats, reports: vReports, settings: vSettings }[tab]();
+  v.classList.toggle('enter', enterNext);
+  if (enterNext) { [...v.children].forEach((c, i) => c.style.setProperty('--n', i)); v.querySelectorAll('.row').forEach((r, i) => r.style.setProperty('--i', Math.min(i, 14))); enterNext = false; }
+  animateCounts(); animateDonuts();
 }
 
 /* ---------- sheets (forms) ---------- */
@@ -450,7 +507,7 @@ function openPerson(id) {
     const pays = S.pays.filter(y => y.loanId === l.id).sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
     const lent = l.kind === 'lent';
     return `<div class="loan"><div class="row" data-l="${l.id}"><div class="ico">${lent ? '📤' : '📥'}</div>
-      <div class="m"><div>${esc(loanName(l))} <span class="tag ${lent ? 'live' : 'lock'}">${lent ? 'I lent' : 'I borrowed'}</span></div><small>${l.date}${l.due ? ' · due ' + l.due : ''}${l.wallet ? ' · ' + esc(walletName(l.wallet)) : ''}${l.note ? ' · ' + esc(l.note) : ''}</small></div>
+      <div class="m"><div><span class="nm">${esc(loanName(l))}</span><span class="tag ${lent ? 'live' : 'lock'}">${lent ? 'I lent' : 'I borrowed'}</span></div><small>${l.date}${l.due ? ' · due ' + l.due : ''}${l.wallet ? ' · ' + esc(walletName(l.wallet)) : ''}${l.note ? ' · ' + esc(l.note) : ''}</small></div>
       <div class="a"><b class="${pend > 0.005 ? (lent ? 'inc' : 'exp') : ''}">${pend > 0.005 ? 'Pending ' + fmt(pend, l.cur) : 'Settled ✅'}</b><small>of ${fmt(l.amount, l.cur)}</small></div></div>
       <div class="bar"><i style="width:${pc}%;background:var(--green)"></i></div>
       ${pays.map(y => `<div class="prow" data-pay="${y.id}"><span>${lent ? '✅ Received' : '💸 Paid'} · ${y.date}${y.wallet ? ' · ' + esc(walletName(y.wallet)) : ''}${y.note ? ' · ' + esc(y.note) : ''}</span><b>${fmt(y.amount, y.cur)}</b></div>`).join('')}
@@ -757,7 +814,7 @@ function walletSheet(id) {
 function dropSession() { AUTH = {}; saveAuth(); setSync('ok'); render(); }
 function adoptCloud(data, ver) {
   S = Object.assign(defaults(), JSON.parse(data)); AUTH.ver = ver; AUTH.dirty = false; saveAuth(); saveLocal();
-  booting = true; migrateLedger(); migrateCats(); booting = false; saveLocal(); setSync('ok'); closeSheet(); render();
+  booting = true; migrateLedger(); migrateCats(); booting = false; saveLocal(); applyTheme(); setSync('ok'); closeSheet(); render();
 }
 async function pushNow(force) {
   if (!AUTH.token) return;
@@ -818,7 +875,9 @@ function authSheet(mode) {
 }
 
 /* ---------- events ---------- */
-document.addEventListener('input', e => { if (e.target.id === 'dq') { dQuery = e.target.value; $('#plist').innerHTML = plist(); } });
+document.addEventListener('input', e => {
+  if (e.target.id === 't_custom') { S.theme = { ...S.theme, accent: e.target.value }; applyTheme(); save(); document.querySelectorAll('.sw.on').forEach(x => x.classList.remove('on')); }
+  if (e.target.id === 'dq') { dQuery = e.target.value; $('#plist').innerHTML = plist(); } });
 document.addEventListener('change', e => {
   const k = e.target.dataset && e.target.dataset.rd; if (!k) return;
   const r = parseFloat(e.target.value); if (r > 0) { S.rates[k] = r; if (k === today()) S.live.rate = r; save(); render(); toast('Rate saved for ' + k); }
@@ -827,11 +886,12 @@ document.addEventListener('click', e => {
   if (e.target.id === 'modal') return closeSheet();
   if (e.target.id === 'modal2') return closeSheet2();
   if (e.target.closest('#rateChip')) { tab = 'settings'; return render(); }
+  if (e.target.closest('#themeBtn')) { const order = ['auto', 'light', 'dark']; S.theme = { ...S.theme, mode: order[(order.indexOf(S.theme.mode) + 1) % 3] }; applyTheme(); save(); toast('Theme: ' + S.theme.mode); if (tab === 'settings') render(); return; }
   if (e.target.closest('#sync')) { if (AUTH.token) { tab = 'settings'; return render(); } return authSheet('login'); }
   const cur = e.target.closest('#viewSwitch button');
   if (cur) { S.view = cur.dataset.cur; save(); return render(); }
   const nav = e.target.closest('#nav button');
-  if (nav) { tab = nav.dataset.tab; return render(); }
+  if (nav) { tab = nav.dataset.tab; enterNext = true; return render(); }
   if (e.target.closest('#fab')) return tab === 'cats' ? catSheet() : tab === 'debts' ? loanSheet() : tab === 'wallets' ? walletSheet() : txSheet();
   const el = e.target.closest('[data-a]'); if (!el) return;
   const a = el.dataset.a, id = el.dataset.id;
@@ -844,6 +904,8 @@ document.addEventListener('click', e => {
   else if (a === 'ckind') { catKind = el.dataset.k; render(); }
   else if (a === 'expandall') { S.cats.forEach(c => catOpen.add(c.id)); render(); }
   else if (a === 'collapseall') { catOpen.clear(); render(); }
+  else if (a === 'tmode') { S.theme = { ...S.theme, mode: el.dataset.m }; applyTheme(); save(); render(); }
+  else if (a === 'taccent') { S.theme = { ...S.theme, accent: el.dataset.c }; applyTheme(); save(); render(); }
   else if (a === 'login') authSheet('login');
   else if (a === 'register') authSheet('register');
   else if (a === 'syncnow') pushNow();
@@ -897,6 +959,7 @@ function migrateLedger() {
 migrateLedger();
 migrateCats();
 booting = false;
+applyTheme();
 render();
 fetchRate();
 if (cloudOn()) { if (AUTH.token) reconcile(); else { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip) authSheet('login'); } }
