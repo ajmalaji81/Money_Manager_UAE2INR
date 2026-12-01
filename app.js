@@ -25,7 +25,7 @@ const defaults = () => ({
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
-  tx: [], people: [], ledger: [], debts: []
+  tx: [], people: [], loans: [], pays: [], ledger: [], skipped: [], debts: []
 });
 let S;
 try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = defaults(); }
@@ -151,6 +151,8 @@ function walletBal(w) {
   // balance in wallet's own currency
   let b = +w.initial || 0;
   S.tx.filter(t => t.wallet === w.id).forEach(t => b += (t.type === 'income' ? 1 : -1) * conv(t.amount, t.cur, w.cur, txRate(t)));
+  S.loans.filter(l => l.wallet === w.id).forEach(l => b += (l.kind === 'lent' ? -1 : 1) * conv(l.amount, l.cur, w.cur, l.rate));
+  S.pays.filter(p => p.wallet === w.id).forEach(p => { const l = S.loans.find(x => x.id === p.loanId); b += (l && l.kind === 'lent' ? 1 : -1) * conv(p.amount, p.cur, w.cur, p.rate); });
   return b;
 }
 function vWallets() {
@@ -163,18 +165,23 @@ function vWallets() {
   });
   return `<h2>Wallets</h2><div class="card sum" style="grid-template-columns:1fr"><div><small>Total (today's rate)</small><b>${fmt(total)}</b></div></div><div class="card">${rows}</div>`;
 }
-const KIND = { lent: ['📤', 'I lent money', -1], borrowed: ['📥', 'I borrowed money', 1], got: ['✅', 'They paid me back', 1], paid: ['💸', 'I paid them back', -1] };
+const loanName = l => l.title || (l.kind === 'lent' ? 'Loan given' : 'Debt taken');
+const r2n = n => Math.round(n * 100) / 100;
+function outstanding(id, exclude) {
+  const l = S.loans.find(x => x.id === id); if (!l) return 0;
+  return Math.max(0, r2n(l.amount - S.pays.filter(p => p.loanId === id && p.id !== exclude).reduce((a, p) => a + p.applied, 0)));
+}
 let dFilter = 'all', dQuery = '';
 function pStats(p) {
-  const o = { AED: 0, INR: 0 }, w = { AED: 0, INR: 0 };
-  S.ledger.filter(e => e.personId === p.id).forEach(e => {
-    if (e.kind === 'lent') o[e.cur] += e.amount; else if (e.kind === 'got') o[e.cur] -= e.amount;
-    else if (e.kind === 'borrowed') w[e.cur] += e.amount; else w[e.cur] -= e.amount;
+  const o = { AED: 0, INR: 0 }, w = { AED: 0, INR: 0 }; let open = 0;
+  S.loans.filter(l => l.personId === p.id).forEach(l => {
+    const pend = outstanding(l.id); if (pend < 0.005) return; open++;
+    (l.kind === 'lent' ? o : w)[l.cur] += pend;
   });
-  const v = x => Math.max(0, conv(x.AED, 'AED', S.view, live()) + conv(x.INR, 'INR', S.view, live()));
-  return { o, w, ov: v(o), wv: v(w) };
+  const v = x => conv(x.AED, 'AED', S.view, live()) + conv(x.INR, 'INR', S.view, live());
+  return { o, w, ov: v(o), wv: v(w), open };
 }
-const parts = (x, all) => ['AED', 'INR'].filter(c => x[c] > 0.005).map(c => fmt(x[c], c)).join(' + ');
+const parts = x => ['AED', 'INR'].filter(c => x[c] > 0.005).map(c => fmt(x[c], c)).join(' + ');
 const foreign = x => ['AED', 'INR'].some(c => c !== S.view && x[c] > 0.005);
 function plist() {
   const q = dQuery.trim().toLowerCase();
@@ -182,20 +189,23 @@ function plist() {
   if (dFilter === 'owed') ps = ps.filter(x => x.ov > 0.005); else if (dFilter === 'owe') ps = ps.filter(x => x.wv > 0.005);
   ps.sort((a, b) => Math.max(b.ov, b.wv) - Math.max(a.ov, a.wv) || a.p.name.localeCompare(b.p.name));
   if (!ps.length) return `<div class="empty">${S.people.length ? 'No one matches.' : 'No people yet.<br>Tap ＋ to add a loan or debt for someone.'}</div>`;
-  return ps.map(({ p, o, w, ov, wv }) => {
+  return ps.map(({ p, o, w, ov, wv, open }) => {
     const lines = (ov > 0.005 ? `<b class="inc">Owes you ${fmt(ov)}</b>${foreign(o) ? `<small>${parts(o)}</small>` : ''}` : '')
       + (wv > 0.005 ? `<b class="exp">You owe ${fmt(wv)}</b>${foreign(w) ? `<small>${parts(w)}</small>` : ''}` : '')
       || '<span class="tag live">settled</span>';
     return `<div class="row" data-a="person" data-id="${p.id}"><div class="av">${esc(p.name.trim().charAt(0).toUpperCase())}</div>
-      <div class="m"><div>${esc(p.name)}</div><small>${S.ledger.filter(e => e.personId === p.id).length} entries${p.phone ? ' · ' + esc(p.phone) : ''}</small></div>
+      <div class="m"><div>${esc(p.name)}</div><small>${open} pending · ${S.loans.filter(l => l.personId === p.id).length} total${p.phone ? ' · ' + esc(p.phone) : ''}</small></div>
       <div class="a">${lines}</div></div>`;
   }).join('');
 }
 function vDebts() {
   const st = S.people.map(pStats), owed = st.reduce((a, x) => a + x.ov, 0), owe = st.reduce((a, x) => a + x.wv, 0);
   const chip = (f, l) => `<button data-a="dfilter" data-f="${f}" class="${dFilter === f ? 'on' : ''}">${l}</button>`;
+  const sk = (S.skipped || []).length ? `<div class="card"><h3>⚠ Old payments to check</h3><div class="hint" style="margin:0 0 8px">These payments from an older version did not match any loan, so they were not applied. If they were real, add them again under the right loan.</div>
+    ${S.skipped.map(e => `<div class="row" style="cursor:default"><div class="m"><div>${esc((S.people.find(p => p.id === e.personId) || { name: '?' }).name)}</div><small>${e.kind === 'got' ? 'They paid me' : 'I paid them'} · ${e.date}</small></div><div class="a"><b>${fmt(e.amount, e.cur)}</b></div></div>`).join('')}
+    <div class="btns"><button class="btn" data-a="dismissSkipped">Dismiss</button></div></div>` : '';
   return `<h2>Loans &amp; Debts</h2>
-  <div class="card sum"><div><small>They owe me</small><b class="inc">${fmt(owed)}</b></div><div><small>I owe</small><b class="exp">${fmt(owe)}</b></div><div><small>Net</small><b>${fmt(owed - owe)}</b></div></div>
+  <div class="card sum"><div><small>They owe me</small><b class="inc">${fmt(owed)}</b></div><div><small>I owe</small><b class="exp">${fmt(owe)}</b></div><div><small>Net</small><b>${fmt(owed - owe)}</b></div></div>${sk}
   <div class="chips">${chip('all', 'Everyone')}${chip('owed', '📤 They owe me')}${chip('owe', '📥 I owe')}<button data-a="newperson">＋ Person</button></div>
   <input id="dq" placeholder="Search person…" value="${esc(dQuery)}" style="margin-bottom:12px">
   <div class="card" id="plist">${plist()}</div>`;
@@ -309,24 +319,44 @@ function txSheet(id) {
   };
 }
 
+const walletOpts = sel => `<option value="">Don't record in a wallet</option>` + S.wallets.map(w => `<option value="${w.id}"${w.id === sel ? ' selected' : ''}>${esc(w.name)} (${w.cur})</option>`).join('');
+function autoRate(date, apply) {
+  if (date >= today()) return apply(live());
+  if (S.rates[date]) return apply(S.rates[date]);
+  apply(rateFor(date));
+  fetchRateForDate(date).then(r => { if (r) apply(r); });
+}
 function openPerson(id) {
   const p = S.people.find(x => x.id === id); if (!p) return closeSheet();
   const { o, w, ov, wv } = pStats(p);
-  const es = S.ledger.filter(e => e.personId === id).sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
+  const loans = S.loans.filter(l => l.personId === id).sort((a, b) => (outstanding(a.id) > 0.005 ? 0 : 1) - (outstanding(b.id) > 0.005 ? 0 : 1) || b.date.localeCompare(a.date));
+  const card = l => {
+    const pend = outstanding(l.id), paid = r2n(l.amount - pend), pc = Math.min(100, paid / l.amount * 100);
+    const pays = S.pays.filter(y => y.loanId === l.id).sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
+    const lent = l.kind === 'lent';
+    return `<div class="loan"><div class="row" data-l="${l.id}"><div class="ico">${lent ? '📤' : '📥'}</div>
+      <div class="m"><div>${esc(loanName(l))} <span class="tag ${lent ? 'live' : 'lock'}">${lent ? 'I lent' : 'I borrowed'}</span></div><small>${l.date}${l.due ? ' · due ' + l.due : ''}${l.wallet ? ' · ' + esc(walletName(l.wallet)) : ''}${l.note ? ' · ' + esc(l.note) : ''}</small></div>
+      <div class="a"><b class="${pend > 0.005 ? (lent ? 'inc' : 'exp') : ''}">${pend > 0.005 ? 'Pending ' + fmt(pend, l.cur) : 'Settled ✅'}</b><small>of ${fmt(l.amount, l.cur)}</small></div></div>
+      <div class="bar"><i style="width:${pc}%;background:var(--green)"></i></div>
+      ${pays.map(y => `<div class="prow" data-pay="${y.id}"><span>${lent ? '✅ Received' : '💸 Paid'} · ${y.date}${y.wallet ? ' · ' + esc(walletName(y.wallet)) : ''}${y.note ? ' · ' + esc(y.note) : ''}</span><b>${fmt(y.amount, y.cur)}</b></div>`).join('')}
+      ${pend > 0.005 ? `<button class="btn" style="margin-top:8px;width:100%" data-pl="${l.id}">${lent ? '💰 They paid me for this' : '💸 I paid for this'}</button>` : ''}</div>`;
+  };
   sheet(`<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px"><div class="av" style="width:46px;height:46px;font-size:20px">${esc(p.name.trim().charAt(0).toUpperCase())}</div>
     <div style="flex:1"><h3 style="margin:0">${esc(p.name)}</h3><small style="color:var(--mut)">${esc(p.phone || '')} ${esc(p.note || '')}</small></div><button class="btn" style="flex:none;padding:8px 12px" data-x="editp">Edit</button></div>
-   <div class="card sum" style="grid-template-columns:1fr 1fr"><div><small>Owes you</small><b class="inc">${fmt(ov)}</b><small>${parts(o) || '—'}</small></div><div><small>You owe</small><b class="exp">${fmt(wv)}</b><small>${parts(w) || '—'}</small></div></div>
-   <div class="seg g4">${Object.entries(KIND).map(([k, v]) => `<button data-k="${k}">${v[0]} ${v[1]}</button>`).join('')}</div>
-   <h3 style="margin-top:14px">History</h3>
-   ${es.length ? es.map(e => { const K = KIND[e.kind]; return `<div class="row" data-e="${e.id}"><div class="ico">${K[0]}</div><div class="m"><div>${K[1]}</div><small>${e.date}${e.due ? ' · due ' + e.due : ''}${e.note ? ' · ' + esc(e.note) : ''}</small></div><div class="a"><b class="${K[2] > 0 ? 'inc' : 'exp'}">${K[2] > 0 ? '+' : '−'}${fmt(e.amount, e.cur)}</b></div></div>`; }).join('') : '<div class="empty">No entries yet.</div>'}
+   <div class="card sum" style="grid-template-columns:1fr 1fr"><div><small>Still owes you</small><b class="inc">${fmt(ov)}</b><small>${parts(o) || '—'}</small></div><div><small>You still owe</small><b class="exp">${fmt(wv)}</b><small>${parts(w) || '—'}</small></div></div>
+   <div class="seg g4"><button data-k="lent">📤 New: I lent money</button><button data-k="borrowed">📥 New: I borrowed money</button></div>
+   <h3 style="margin-top:14px">Loans &amp; debts</h3>
+   ${loans.length ? loans.map(card).join('') : '<div class="empty">Nothing yet. Add what you lent or borrowed.</div>'}
    <div class="btns"><button class="btn" data-x="close">Close</button></div>`);
   $('#sheet').oninput = null;
   $('#sheet').onclick = e => {
-    const b = e.target.closest('button'), r = e.target.closest('[data-e]');
-    if (b && b.dataset.k) return entrySheet(null, id, b.dataset.k);
+    const b = e.target.closest('button');
+    if (b && b.dataset.k) return loanSheet(null, id, b.dataset.k);
+    if (b && b.dataset.pl) return paySheet(null, id, b.dataset.pl);
     if (b && b.dataset.x === 'close') return closeSheet();
     if (b && b.dataset.x === 'editp') return personSheet(id);
-    if (r) entrySheet(r.dataset.e, id);
+    const y = e.target.closest('[data-pay]'); if (y) return paySheet(y.dataset.pay, id);
+    const r = e.target.closest('[data-l]'); if (r) loanSheet(r.dataset.l, id);
   };
 }
 function personSheet(id) {
@@ -338,7 +368,11 @@ function personSheet(id) {
   $('#sheet').onclick = e => {
     const b = e.target.closest('button'); if (!b || !b.dataset.x) return; const x = b.dataset.x;
     if (x === 'close') return id ? openPerson(id) : closeSheet();
-    if (x === 'del') { if (!ask(b)) return; S.people = S.people.filter(z => z.id !== id); S.ledger = S.ledger.filter(z => z.personId !== id); save(); closeSheet(); return render(); }
+    if (x === 'del') {
+      if (!ask(b)) return; const ids = S.loans.filter(l => l.personId === id).map(l => l.id);
+      S.pays = S.pays.filter(y => !ids.includes(y.loanId)); S.loans = S.loans.filter(l => l.personId !== id); S.people = S.people.filter(z => z.id !== id);
+      save(); closeSheet(); return render();
+    }
     const name = $('#p_n').value.trim(); if (!name) return toast('Enter a name');
     if (S.people.some(z => z.id !== id && z.name.toLowerCase() === name.toLowerCase())) return toast('This person is already in your list');
     const rec = { id: id || uid(), name, phone: $('#p_p').value.trim(), note: $('#p_o').value.trim() };
@@ -346,40 +380,120 @@ function personSheet(id) {
     save(); render(); id ? openPerson(id) : closeSheet();
   };
 }
-function entrySheet(id, personId, kind) {
-  const old = S.ledger.find(x => x.id === id);
-  const f = old ? { ...old } : { personId: personId || (S.people[0] || {}).id || '__new', kind: kind || 'lent', amount: '', cur: 'AED', date: today(), due: '', note: '' };
-  const draw = () => {
-    sheet(`<div class="seg g4">${Object.entries(KIND).map(([k, v]) => `<button data-k="${k}" class="${k === 'lent' || k === 'got' ? 'i' : 'e'} ${f.kind === k ? 'on' : ''}">${v[0]} ${v[1]}</button>`).join('')}</div>
-    <label>Person</label><select id="e_p">${S.people.map(p => `<option value="${p.id}"${p.id === f.personId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new"${f.personId === '__new' ? ' selected' : ''}>＋ New person…</option></select>
-    <input id="e_new" placeholder="New person's name" style="margin-top:8px" ${f.personId === '__new' ? '' : 'hidden'}>
-    <label>Amount</label><div class="amt"><input id="e_a" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00"><select id="e_c">${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
-    <div class="two"><div><label>Date</label><input id="e_d" type="date" value="${f.date}"></div><div><label>Due date (optional)</label><input id="e_due" type="date" value="${f.due || ''}"></div></div>
-    <label>Note</label><input id="e_n" value="${esc(f.note || '')}" placeholder="Optional">
-    <div class="hint">Balances follow today's live rate, so AED 100 owed stays AED 100 and its ₹ value moves daily.</div>
-    <div class="btns">${old ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+function loanSheet(id, personId, kind) {
+  const old = S.loans.find(x => x.id === id);
+  const hasPays = old && S.pays.some(y => y.loanId === id);
+  const f = old ? { ...old } : { personId: personId || (S.people[0] || {}).id || '__new', kind: kind || 'lent', title: '', amount: '', cur: 'AED', date: today(), due: '', note: '', wallet: (S.wallets.find(w => w.cur === 'AED') || S.wallets[0] || {}).id || '', rate: null };
+  const touched = { v: !!old, w: !!old };
+  const W = () => S.wallets.find(x => x.id === f.wallet);
+  const needRate = () => !!W() && W().cur !== f.cur;
+  const rateVal = () => parseFloat($('#l_rate').value) || rateFor(f.date);
+  const hint = () => {
+    const a = parseFloat($('#l_a').value) || 0, w = W(), out = f.kind === 'lent';
+    $('#l_hint').innerHTML = w ? `${out ? 'Money goes out of' : 'Money comes into'} <b>${esc(w.name)}</b>: ${out ? '−' : '+'}${fmt(conv(a, f.cur, w.cur, needRate() ? rateVal() : 1), w.cur)}` : 'Not recorded in any wallet.';
   };
-  const read = () => { f.personId = $('#e_p').value; f.amount = $('#e_a').value; f.cur = $('#e_c').value; f.date = $('#e_d').value || today(); f.due = $('#e_due').value; f.note = $('#e_n').value; };
+  const draw = () => {
+    sheet(`<div class="seg g4"><button data-k="lent" class="i ${f.kind === 'lent' ? 'on' : ''}">📤 I lent money</button><button data-k="borrowed" class="e ${f.kind === 'borrowed' ? 'on' : ''}">📥 I borrowed money</button></div>
+    <label>Person</label><select id="l_p">${S.people.map(p => `<option value="${p.id}"${p.id === f.personId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new"${f.personId === '__new' ? ' selected' : ''}>＋ New person…</option></select>
+    <input id="l_new" placeholder="New person's name" style="margin-top:8px" ${f.personId === '__new' ? '' : 'hidden'}>
+    <label>What is it for? (so payments can be matched)</label><input id="l_t" value="${esc(f.title)}" placeholder="e.g. Car, Bike, Rent">
+    <label>Amount</label><div class="amt"><input id="l_a" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00"><select id="l_c" ${hasPays ? 'disabled' : ''}>${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
+    <div class="two"><div><label>Date</label><input id="l_d" type="date" value="${f.date}"></div><div><label>Due date (optional)</label><input id="l_due" type="date" value="${f.due || ''}"></div></div>
+    <label>Wallet</label><select id="l_w">${walletOpts(f.wallet)}</select>
+    <div id="l_rw" ${needRate() ? '' : 'hidden'}><label>Rate to wallet currency (1 AED = ? INR)</label><input id="l_rate" type="number" step="any" value="${f.rate ?? rateFor(f.date)}"></div>
+    <div class="hint" id="l_hint"></div>
+    <label>Note</label><input id="l_n" value="${esc(f.note || '')}" placeholder="Optional">
+    <div class="btns">${old ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+    hint();
+  };
+  const read = () => { f.personId = $('#l_p').value; f.title = $('#l_t').value; f.amount = $('#l_a').value; f.cur = $('#l_c').value; f.date = $('#l_d').value || today(); f.due = $('#l_due').value; f.wallet = $('#l_w').value; f.rate = parseFloat($('#l_rate').value) || null; f.note = $('#l_n').value; };
   draw();
   const back = pid => pid && S.people.some(p => p.id === pid) ? openPerson(pid) : closeSheet();
-  $('#sheet').oninput = e => { if (e.target.id === 'e_p') $('#e_new').hidden = e.target.value !== '__new'; };
-  $('#sheet').onclick = e => {
+  const sh = $('#sheet');
+  sh.oninput = e => {
+    const i = e.target.id; read();
+    if (i === 'l_p') $('#l_new').hidden = e.target.value !== '__new';
+    if (i === 'l_rate') touched.v = true;
+    if (i === 'l_w') touched.w = true;
+    if (i === 'l_c' && !touched.w) { const m = S.wallets.find(x => x.cur === f.cur); if (m) { f.wallet = m.id; $('#l_w').value = m.id; } }
+    if (i === 'l_d' && !touched.v) { const d = f.date; autoRate(d, r => { if (f.date === d && !touched.v && $('#l_rate')) { $('#l_rate').value = r; hint(); } }); }
+    $('#l_rw').hidden = !needRate(); hint();
+  };
+  sh.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.k) { read(); f.kind = b.dataset.k; const nn = $('#e_new').value; draw(); $('#e_new').value = nn; return; }
+    if (b.dataset.k) { read(); f.kind = b.dataset.k; const nn = $('#l_new').value; draw(); $('#l_new').value = nn; return; }
     const x = b.dataset.x; if (!x) return;
     if (x === 'close') return back(personId);
-    if (x === 'del') { if (!ask(b)) return; S.ledger = S.ledger.filter(z => z.id !== id); save(); render(); return back(personId); }
+    if (x === 'del') { if (!ask(b)) return; S.pays = S.pays.filter(y => y.loanId !== id); S.loans = S.loans.filter(z => z.id !== id); save(); render(); return back(personId); }
     read(); const a = parseFloat(f.amount); if (!(a > 0)) return toast('Enter an amount greater than 0');
+    if (old) { const paid = r2n(S.pays.filter(y => y.loanId === id).reduce((t, y) => t + y.applied, 0)); if (a < paid - 0.005) return toast(`Payments already recorded total ${fmt(paid, f.cur)}. The amount can't be lower than that.`); }
     let pid = f.personId;
     if (pid === '__new') {
-      const name = $('#e_new').value.trim(); if (!name) return toast("Enter the new person's name");
+      const name = $('#l_new').value.trim(); if (!name) return toast("Enter the new person's name");
       let p = S.people.find(z => z.name.toLowerCase() === name.toLowerCase());
       if (!p) { p = { id: uid(), name, phone: '', note: '' }; S.people.push(p); }
       pid = p.id;
     }
-    const rec = { id: old ? old.id : uid(), ts: old ? old.ts : Date.now(), personId: pid, kind: f.kind, amount: a, cur: f.cur, date: f.date, due: f.due, note: f.note.trim() };
-    S.ledger = old ? S.ledger.map(z => z.id === id ? rec : z) : [...S.ledger, rec];
+    const rec = { id: old ? old.id : uid(), ts: old ? old.ts : Date.now(), personId: pid, kind: f.kind, title: f.title.trim(), amount: a, cur: f.cur, date: f.date, due: f.due, note: f.note.trim(), wallet: f.wallet || null, rate: needRate() ? (f.rate || rateFor(f.date)) : rateFor(f.date) };
+    S.loans = old ? S.loans.map(z => z.id === id ? rec : z) : [...S.loans, rec];
     save(); render(); back(personId);
+  };
+}
+function paySheet(id, personId, loanId) {
+  const old = S.pays.find(x => x.id === id);
+  if (old) loanId = old.loanId;
+  personId = personId || (S.loans.find(l => l.id === loanId) || {}).personId;
+  const openLoans = () => S.loans.filter(l => l.personId === personId && (outstanding(l.id, id) > 0.005 || l.id === loanId || (old && old.loanId === l.id)));
+  if (!openLoans().length) return toast('This person has no pending loans or debts.');
+  const first = S.loans.find(l => l.id === loanId) || openLoans()[0];
+  const f = old ? { ...old } : { loanId: first.id, amount: '', cur: first.cur, date: today(), note: '', wallet: (S.wallets.find(w => w.cur === first.cur) || S.wallets[0] || {}).id || '', rate: null };
+  const touched = { v: !!old, w: !!old };
+  const L = () => S.loans.find(l => l.id === f.loanId);
+  const W = () => S.wallets.find(x => x.id === f.wallet);
+  const needRate = () => f.cur !== L().cur || (!!W() && W().cur !== f.cur);
+  const rateVal = () => parseFloat($('#y_rate').value) || rateFor(f.date);
+  const hint = () => {
+    const a = parseFloat($('#y_a').value) || 0, l = L(), w = W(), lent = l.kind === 'lent';
+    const applied = conv(a, f.cur, l.cur, needRate() ? rateVal() : 1), pend = outstanding(l.id, id), after = r2n(pend - applied);
+    $('#y_hint').innerHTML = (after < -0.005 ? `⚠ <b>More than the pending ${fmt(pend, l.cur)}.</b> Check the amount and currency.` : `Pending after this payment: <b>${fmt(Math.max(0, after), l.cur)}</b>${after <= 0.005 ? ' · fully settled ✅' : ''}`)
+      + `<br>${w ? `${lent ? 'Money comes into' : 'Money goes out of'} <b>${esc(w.name)}</b>: ${lent ? '+' : '−'}${fmt(conv(a, f.cur, w.cur, needRate() ? rateVal() : 1), w.cur)}` : 'Not recorded in any wallet.'}`;
+  };
+  const draw = () => {
+    const l = L(), lent = l.kind === 'lent';
+    sheet(`<h3>${lent ? '💰 They paid me' : '💸 I paid them'}</h3>
+    <label>Which loan is this payment for?</label><select id="y_l">${openLoans().map(x => `<option value="${x.id}"${x.id === f.loanId ? ' selected' : ''}>${esc(loanName(x))} · pending ${fmt(outstanding(x.id, id), x.cur)} of ${fmt(x.amount, x.cur)}</option>`).join('')}</select>
+    <label>Amount</label><div class="amt"><input id="y_a" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00"><select id="y_c">${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
+    <div class="hint" id="y_hint"></div><button class="btn" style="margin-top:8px;width:100%" data-x="full">Fill the full pending amount</button>
+    <div class="two"><div><label>Date</label><input id="y_d" type="date" value="${f.date}"></div><div><label>Wallet</label><select id="y_w">${walletOpts(f.wallet)}</select></div></div>
+    <div id="y_rw" ${needRate() ? '' : 'hidden'}><label>Exchange rate used (1 AED = ? INR)</label><input id="y_rate" type="number" step="any" value="${f.rate ?? rateFor(f.date)}"></div>
+    <label>Note</label><input id="y_n" value="${esc(f.note || '')}" placeholder="Optional">
+    <div class="btns">${old ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+    hint();
+  };
+  const read = () => { f.loanId = $('#y_l').value; f.amount = $('#y_a').value; f.cur = $('#y_c').value; f.date = $('#y_d').value || today(); f.wallet = $('#y_w').value; f.rate = parseFloat($('#y_rate').value) || null; f.note = $('#y_n').value; };
+  draw();
+  const back = () => personId && S.people.some(p => p.id === personId) ? openPerson(personId) : closeSheet();
+  const sh = $('#sheet');
+  sh.oninput = e => {
+    const i = e.target.id; read();
+    if (i === 'y_l') { f.cur = L().cur; const m = S.wallets.find(x => x.cur === f.cur); if (m && !touched.w) f.wallet = m.id; draw(); return; }
+    if (i === 'y_rate') touched.v = true;
+    if (i === 'y_w') touched.w = true;
+    if (i === 'y_c' && !touched.w) { const m = S.wallets.find(x => x.cur === f.cur); if (m) { f.wallet = m.id; $('#y_w').value = m.id; } }
+    if (i === 'y_d' && !touched.v) { const d = f.date; autoRate(d, r => { if (f.date === d && !touched.v && $('#y_rate')) { $('#y_rate').value = r; hint(); } }); }
+    $('#y_rw').hidden = !needRate(); hint();
+  };
+  sh.onclick = e => {
+    const b = e.target.closest('button'); if (!b || !b.dataset.x) return; const x = b.dataset.x;
+    if (x === 'close') return back();
+    if (x === 'full') { read(); f.cur = L().cur; f.amount = outstanding(f.loanId, id); return draw(); }
+    if (x === 'del') { if (!ask(b)) return; S.pays = S.pays.filter(z => z.id !== id); save(); render(); return back(); }
+    read(); const a = parseFloat(f.amount); if (!(a > 0)) return toast('Enter an amount greater than 0');
+    const l = L(), applied = r2n(conv(a, f.cur, l.cur, needRate() ? rateVal() : 1)), pend = outstanding(l.id, id);
+    if (applied > pend + 0.005) return toast(`That is more than the pending ${fmt(pend, l.cur)} for "${loanName(l)}". Check the amount and currency.`);
+    const rec = { id: old ? old.id : uid(), ts: old ? old.ts : Date.now(), loanId: f.loanId, amount: a, cur: f.cur, date: f.date, note: f.note.trim(), wallet: f.wallet || null, rate: needRate() ? (f.rate || rateFor(f.date)) : rateFor(f.date), applied };
+    S.pays = old ? S.pays.map(z => z.id === id ? rec : z) : [...S.pays, rec];
+    save(); render(); back();
   };
 }
 
@@ -392,7 +506,7 @@ function walletSheet(id) {
   $('#sheet').onclick = e => {
     const x = e.target.dataset.x; if (!x) return;
     if (x === 'close') return closeSheet();
-    if (x === 'del') { if (!ask(e.target)) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); }
+    if (x === 'del') { if (!ask(e.target)) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); S.loans.forEach(l => { if (l.wallet === id) l.wallet = null; }); S.pays.forEach(p => { if (p.wallet === id) p.wallet = null; }); }
     else {
       const name = $('#w_n').value.trim(); if (!name) return toast('Enter a name');
       const rec = { id: id || uid(), name, cur: $('#w_c').value, initial: parseFloat($('#w_i').value) || 0 };
@@ -415,7 +529,7 @@ document.addEventListener('click', e => {
   if (cur) { S.view = cur.dataset.cur; save(); return render(); }
   const nav = e.target.closest('#nav button');
   if (nav) { tab = nav.dataset.tab; return render(); }
-  if (e.target.closest('#fab')) return tab === 'debts' ? entrySheet() : tab === 'wallets' ? walletSheet() : txSheet();
+  if (e.target.closest('#fab')) return tab === 'debts' ? loanSheet() : tab === 'wallets' ? walletSheet() : txSheet();
   const el = e.target.closest('[data-a]'); if (!el) return;
   const a = el.dataset.a, id = el.dataset.id;
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
@@ -423,6 +537,7 @@ document.addEventListener('click', e => {
   else if (a === 'edit') txSheet(id);
   else if (a === 'person') openPerson(id);
   else if (a === 'newperson') personSheet();
+  else if (a === 'dismissSkipped') { S.skipped = []; save(); render(); }
   else if (a === 'dfilter') { dFilter = el.dataset.f; render(); }
   else if (a === 'editw') walletSheet(id);
   else if (a === 'refresh') fetchRate(true).then(ok => ok && toast('Live rate updated'));
@@ -442,6 +557,28 @@ document.addEventListener('click', e => {
   else if (a === 'reset') { if (ask(el)) { S = defaults(); save(); fetchRate(true); render(); } }
 });
 
+// older versions kept one flat list of entries; turn them into loans + payments tied to a loan
+function migrateLedger() {
+  if (!(S.ledger && S.ledger.length)) return;
+  const byDate = (a, b) => a.date.localeCompare(b.date) || (a.ts || 0) - (b.ts || 0), r = S.live.rate;
+  S.skipped = S.skipped || [];
+  S.ledger.slice().sort(byDate).forEach(e => {
+    if (e.kind === 'lent' || e.kind === 'borrowed') {
+      S.loans.push({ id: e.id, ts: e.ts || 0, personId: e.personId, kind: e.kind, title: e.note || '', amount: e.amount, cur: e.cur, date: e.date, due: e.due || '', note: '', wallet: null, rate: r });
+      return;
+    }
+    let left = e.amount; const want = e.kind === 'got' ? 'lent' : 'borrowed';
+    S.loans.filter(l => l.personId === e.personId && l.kind === want).sort(byDate).forEach(l => {
+      const pend = outstanding(l.id); if (left < 0.005 || pend < 0.005) return;
+      const use = Math.min(left, conv(pend, l.cur, e.cur, r));
+      S.pays.push({ id: uid(), ts: e.ts || 0, loanId: l.id, amount: r2n(use), cur: e.cur, date: e.date, note: e.note || '', wallet: null, rate: r, applied: r2n(conv(use, e.cur, l.cur, r)) });
+      left -= use;
+    });
+    if (left > 0.005) S.skipped.push({ ...e, amount: r2n(left) });
+  });
+  S.ledger = []; save();
+}
+migrateLedger();
 render();
 fetchRate();
 if (false && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

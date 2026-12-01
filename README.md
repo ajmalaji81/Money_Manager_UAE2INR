@@ -16,7 +16,7 @@ Rate = INR for 1 AED. Fetched automatically once a day (can be set manually in S
 |---|---|---|
 | Expense | Rate on the day you add it, saved with the entry | **Never** 🔒 |
 | Income | Today's live rate | Yes, follows the rate ↻ |
-| Loan / Debt (per person) | Stays in the currency lent/borrowed; its value in the other currency follows today's rate | Yes, daily |
+| Loan / Debt (per person) | Stays in the currency lent/borrowed; its value in the other currency follows today's rate. Each loan has its own payments and a wallet. | Yes, daily |
 
 Example: AED 1 expense on 29 Nov at 24.50 stays ₹24.50. On 1 Dec the rate is 26, so a new AED 1 expense is ₹26.00.
 
