@@ -352,8 +352,22 @@ function vDebts() {
   <input id="dq" placeholder="Search person…" value="${esc(dQuery)}" style="margin-bottom:12px">
   <div class="card" id="plist">${plist()}</div>`;
 }
+let rRange = '1', rYm = today().slice(0, 7), rFrom = today().slice(0, 7) + '-01', rTo = today();
+const fd = d => new Date(d + 'T00:00').toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
+const mshort = m => new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleString('en', { month: 'short', year: 'numeric' });
+function rangeInfo() {
+  if (rRange === 'custom') { const f = rFrom <= rTo ? rFrom : rTo, t = rFrom <= rTo ? rTo : rFrom; return { from: f, to: t, label: `${fd(f)} – ${fd(t)}` }; }
+  const n = +rRange, startM = shiftMonth(rYm, -(n - 1)), [y, m] = rYm.split('-').map(Number);
+  return { from: startM + '-01', to: `${rYm}-${pad(new Date(y, m, 0).getDate())}`, label: n === 1 ? monthLabel(rYm) : `${mshort(startM)} – ${mshort(rYm)}` };
+}
+function rangeBar(R) {
+  const chips = [['1', '1 month'], ['3', '3 months'], ['6', '6 months'], ['12', '12 months'], ['custom', 'Custom']].map(([k, l]) => `<button data-a="rrange" data-r="${k}" class="${rRange === k ? 'on' : ''}">${l}</button>`).join('');
+  const custom = `<div class="card" style="margin-bottom:12px"><div class="two"><div><label style="margin-top:0">From</label><input type="date" id="r_from" value="${R.from}"></div><div><label style="margin-top:0">To</label><input type="date" id="r_to" value="${R.to}"></div></div>
+    <div class="chips" style="margin:12px 0 0"><button data-a="rquick" data-q="7">Last 7 days</button><button data-a="rquick" data-q="30">Last 30 days</button><button data-a="rquick" data-q="year">This year</button></div></div>`;
+  return `<div class="chips rng">${chips}</div>` + (rRange === 'custom' ? custom : `<div class="mnav"><button data-a="rprev" aria-label="Earlier">‹</button><b>${R.label}</b><button data-a="rnext" aria-label="Later">›</button></div>`);
+}
 function vReports() {
-  const list = monthTx(ym);
+  const R = rangeInfo(), list = S.tx.filter(t => t.date >= R.from && t.date <= R.to);
   const by = type => {
     const tot = {}; let unk = 0;
     list.filter(t => t.type === type).forEach(t => {
@@ -368,16 +382,23 @@ function vReports() {
     return roots.map(c => `<div class="cat"><div><span><span class="ico xs">${ico(c.icon)}</span>${esc(c.name)}</span><b>${fmt(tot[c.id])} · ${(tot[c.id] / all * 100).toFixed(0)}%</b></div><div class="bar"><i style="width:${tot[c.id] / all * 100}%;background:var(--${col})"></i></div>${sub(c.id, 1)}</div>`).join('')
       + (unk ? `<div class="cat"><div><span>Uncategorised</span><b>${fmt(unk)}</b></div></div>` : '');
   };
-  let trend = '', mx = 1; const ms = [];
-  for (let i = 5; i >= 0; i--) { const m = shiftMonth(ym, -i), l = monthTx(m), a = sumBy(l, 'income'), e = sumBy(l, 'expense'); ms.push([m, a, e]); mx = Math.max(mx, a, e); }
-  const cols = ms.map(([m, a, e], i) => `<div class="vb"><div class="vbars" style="--i:${i}"><i class="up" style="height:${a / mx * 100}%" title="Income ${fmt(a)}"></i><i class="dn" style="height:${e / mx * 100}%" title="Expense ${fmt(e)}"></i></div><small>${new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleString('en', { month: 'short' })}</small></div>`).join('');
+  const days = Math.round((new Date(R.to + 'T00:00') - new Date(R.from + 'T00:00')) / 864e5) + 1, bk = [];
+  if (days <= 31) {
+    for (let i = 0; i < days; i++) { const d = new Date(R.from + 'T00:00'); d.setDate(d.getDate() + i); const ds = dstr(d), l = list.filter(t => t.date === ds); bk.push([d.getDate() === 1 || d.getDate() % 5 === 0 ? String(d.getDate()) : '', sumBy(l, 'income'), sumBy(l, 'expense'), fd(ds)]); }
+  } else {
+    let cur = R.from.slice(0, 7), g = 0; const end = R.to.slice(0, 7);
+    while (cur <= end && g++ < 60) { const l = list.filter(t => t.date.startsWith(cur)); bk.push([new Date(+cur.slice(0, 4), +cur.slice(5, 7) - 1, 1).toLocaleString('en', { month: 'short' }), sumBy(l, 'income'), sumBy(l, 'expense'), mshort(cur)]); cur = shiftMonth(cur, 1); }
+  }
+  const mx = Math.max(1, ...bk.map(x => Math.max(x[1], x[2])));
+  const cols = bk.map(([l, a, e, full], i) => `<div class="vb"><div class="vbars" style="--i:${Math.min(i, 24)}"><i class="up" style="height:${a / mx * 100}%" title="${esc(full)} · Income ${fmt(a)}"></i><i class="dn" style="height:${e / mx * 100}%" title="${esc(full)} · Expense ${fmt(e)}"></i></div><small>${l}</small></div>`).join('');
+  const inc = sumBy(list, 'income'), exp = sumBy(list, 'expense');
   const rt = {}; list.filter(t => t.type === 'expense').forEach(t => { let c = catById(t.catId), n = 0, r = null; while (c && n++ < 30) { r = c; c = catById(c.parentId); } const k = r ? r.id : '?'; rt[k] = (rt[k] || 0) + txVal(t); });
   let items = Object.entries(rt).map(([id, v]) => ({ name: id === '?' ? 'Uncategorised' : catById(id).name, value: v })).sort((a, b) => b.value - a.value);
   if (items.length > 6) { const rest = items.slice(5).reduce((a, x) => a + x.value, 0); items = items.slice(0, 5).concat({ name: 'Other', value: rest }); }
   items.forEach((x, i) => x.color = PAL[i % PAL.length]);
   const tot = items.reduce((a, x) => a + x.value, 0);
   const dn = tot ? `<div class="card"><h3>Where your money went</h3><div class="donutwrap">${donut(items, tot, 'Spent')}<div class="legend">${items.map(x => `<div><i style="background:${x.color}"></i><span>${esc(x.name)}</span><b>${(x.value / tot * 100).toFixed(0)}%</b></div>`).join('')}</div></div></div>` : '';
-  return monthNav() + dn + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>Last 6 months</h3><div class="vb-wrap">${cols}</div><div class="lg2"><span><i style="background:var(--green)"></i>Income</span><span><i style="background:var(--red)"></i>Expense</span></div></div>`;
+  return rangeBar(R) + hero('Net · ' + R.label, 'rn', inc - exp, ['Income ↑', inc], ['Expense ↓', exp]) + `<div class="hint" style="margin:-6px 0 14px">${list.length} transactions · average spend <b>${fmt(exp / days)}</b> per day</div>` + dn + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>${days <= 31 ? 'Daily' : 'Monthly'} income vs expense</h3><div class="vb-wrap${bk.length > 12 ? ' dense' : ''}">${cols}</div><div class="lg2"><span><i style="background:var(--green)"></i>Income</span><span><i style="background:var(--red)"></i>Expense</span></div></div>`;
 }
 function vSettings() {
   const hist = Object.keys(S.rates).sort().reverse().slice(0, 10).map(k => `<div class="row" style="cursor:default"><div class="m">${k}</div><div class="a">1 AED = ₹ <input data-rd="${k}" type="number" step="any" value="${S.rates[k]}" style="width:100px;padding:6px;text-align:right"></div></div>`).join('');
@@ -879,6 +900,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 't_custom') { S.theme = { ...S.theme, accent: e.target.value }; applyTheme(); save(); document.querySelectorAll('.sw.on').forEach(x => x.classList.remove('on')); }
   if (e.target.id === 'dq') { dQuery = e.target.value; $('#plist').innerHTML = plist(); } });
 document.addEventListener('change', e => {
+  if (e.target.id === 'r_from' || e.target.id === 'r_to') { if (e.target.value) { if (e.target.id === 'r_from') rFrom = e.target.value; else rTo = e.target.value; render(); } return; }
   const k = e.target.dataset && e.target.dataset.rd; if (!k) return;
   const r = parseFloat(e.target.value); if (r > 0) { S.rates[k] = r; if (k === today()) S.live.rate = r; save(); render(); toast('Rate saved for ' + k); }
 });
@@ -898,6 +920,9 @@ document.addEventListener('click', e => {
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
   else if (a === 'edit') txSheet(id);
+  else if (a === 'rrange') { rRange = el.dataset.r; render(); }
+  else if (a === 'rprev' || a === 'rnext') { const n = +rRange || 1, nx = shiftMonth(rYm, a === 'rprev' ? -n : n); rYm = nx > today().slice(0, 7) ? today().slice(0, 7) : nx; render(); }
+  else if (a === 'rquick') { const q = el.dataset.q, d = new Date(); rTo = today(); if (q === 'year') rFrom = d.getFullYear() + '-01-01'; else { d.setDate(d.getDate() - (+q - 1)); rFrom = dstr(d); } rRange = 'custom'; render(); }
   else if (a === 'tog') { catOpen.has(id) ? catOpen.delete(id) : catOpen.add(id); render(); }
   else if (a === 'editcat') catSheet(id);
   else if (a === 'addsub') catSheet(null, id);
