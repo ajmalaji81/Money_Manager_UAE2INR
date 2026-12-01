@@ -36,7 +36,8 @@ let tab = 'tx', ym = today().slice(0, 7);
 const conv = (a, from, to, r) => from === to ? a : from === 'AED' ? a * r : a / r;
 const live = () => S.live.rate;
 // the rate a transaction uses: expenses -> their own frozen rate, income -> live rate
-const txRate = t => t.type === 'expense' ? t.rate : live();
+const isFrozen = t => t.type === 'expense' || t.locked;
+const txRate = t => isFrozen(t) ? t.rate : live();
 const debtRate = d => d.paid ? d.rate : live();
 const txVal = t => conv(t.amount, t.cur, S.view, txRate(t));
 const debtVal = d => conv(d.amount, d.cur, S.view, debtRate(d));
@@ -48,6 +49,17 @@ function rateFor(date) {
   if (S.rates[date]) return S.rates[date];
   const ks = Object.keys(S.rates).filter(k => k <= date).sort();
   return ks.length ? S.rates[ks[ks.length - 1]] : live();
+}
+
+/* ---------- rate for a past date ---------- */
+async function fetchRateForDate(date) {
+  if (S.rates[date]) return S.rates[date];
+  const srcs = [`https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${date}/v1/currencies/aed.json`,
+                `https://${date}.currency-api.pages.dev/v1/currencies/aed.json`];
+  for (const u of srcs) {
+    try { const r = Number((await (await fetch(u)).json()).aed.inr); if (r > 0) { S.rates[date] = +r.toFixed(4); save(); return S.rates[date]; } } catch (e) {}
+  }
+  return null;
 }
 
 /* ---------- live rate ---------- */
@@ -111,10 +123,10 @@ function vTx() {
     }
     const sign = t.type === 'income' ? '+' : '−';
     const sub = t.cur === S.view ? '' :
-      t.type === 'expense' ? `${fmt(t.amount, t.cur)} @ ${t.rate.toFixed(2)}` : `${fmt(t.amount, t.cur)} @ live ${live().toFixed(2)}`;
+      isFrozen(t) ? `${fmt(t.amount, t.cur)} @ ${t.rate.toFixed(2)}` : `${fmt(t.amount, t.cur)} @ live ${live().toFixed(2)}`;
     body += `<div class="row" data-a="edit" data-id="${t.id}">
       <div class="ico">${icon(t.type, t.cat)}</div>
-      <div class="m"><div>${esc(t.cat)}<span class="tag ${t.type === 'expense' ? 'lock' : 'live'}">${t.type === 'expense' ? '🔒 locked' : '↻ live'}</span></div><small>${esc(t.note || walletName(t.wallet))}</small></div>
+      <div class="m"><div>${esc(t.cat)}<span class="tag ${isFrozen(t) ? 'lock' : 'live'}">${isFrozen(t) ? '🔒 locked' : '↻ live'}</span></div><small>${esc(t.note || walletName(t.wallet))}</small></div>
       <div class="a"><b class="${t.type === 'income' ? 'inc' : 'exp'}">${sign}${fmt(txVal(t))}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   });
   flush();
@@ -166,13 +178,13 @@ function vReports() {
   return monthNav() + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>Last 6 months (income / expense)</h3>${trend}</div>`;
 }
 function vSettings() {
-  const hist = Object.keys(S.rates).sort().reverse().slice(0, 10).map(k => `<div class="row"><div class="m">${k}</div><div class="a">1 AED = ₹${S.rates[k].toFixed(2)}</div></div>`).join('');
+  const hist = Object.keys(S.rates).sort().reverse().slice(0, 10).map(k => `<div class="row" style="cursor:default"><div class="m">${k}</div><div class="a">1 AED = ₹ <input data-rd="${k}" type="number" step="any" value="${S.rates[k]}" style="width:100px;padding:6px;text-align:right"></div></div>`).join('');
   return `<h2>Settings</h2>
   <div class="card"><h3>Today's AED → INR rate</h3>
     <div class="two"><input id="s_rate" type="number" step="any" value="${live()}"><button class="btn p" data-a="setrate">Save manual rate</button></div>
     <div class="btns"><button class="btn" data-a="refresh">↻ Fetch live rate now</button></div>
     <div class="hint">Rate is fetched automatically once a day. Saving a manual rate changes <b>today's</b> rate only — old expenses never change.</div></div>
-  <div class="card"><h3>Rate history (saved daily)</h3>${hist || '<div class="empty">Nothing yet.</div>'}</div>
+  <div class="card"><h3>Rate by date (edit any)</h3><div class="hint" style="margin:0 0 8px">Used when you add an entry with that date. Entries already saved keep their own rate.</div>${hist || '<div class="empty">Nothing yet.</div>'}</div>
   <div class="card"><h3>How the rates work</h3><div class="how">
    <b>🔒 Expenses</b> save the rate on the day you add them. They never change, even if the rate moves tomorrow.<br>
    <b>↻ Income</b> always shows the value at <b>today's</b> live rate.<br>
@@ -194,8 +206,9 @@ const opts = (arr, sel) => arr.map(([v, l]) => `<option value="${esc(v)}"${v ===
 
 function txSheet(id) {
   const t = S.tx.find(x => x.id === id);
-  const f = t ? { ...t } : { type: 'expense', amount: '', cur: S.wallets[0].cur, date: today(), cat: CATS.expense[0][0], note: '', wallet: S.wallets[0].id, rate: null };
-  const rateTouched = { v: !!t };
+  const f = t ? { ...t } : { type: 'expense', amount: '', cur: S.wallets[0].cur, date: today(), cat: CATS.expense[0][0], note: '', wallet: S.wallets[0].id, rate: null, locked: false };
+  const rateTouched = { v: false };
+  const needRate = () => f.type === 'expense' || f.locked;
   const draw = () => {
     sheet(`<div class="seg"><button class="e ${f.type === 'expense' ? 'on' : ''}" data-t="expense">Expense</button><button class="i ${f.type === 'income' ? 'on' : ''}" data-t="income">Income</button></div>
     <label>Amount</label><div class="amt"><input id="f_amt" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00"><select id="f_cur">${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
@@ -204,24 +217,38 @@ function txSheet(id) {
     <div><label>Date</label><input id="f_date" type="date" value="${f.date}"></div></div>
     <label>Wallet</label><select id="f_wal">${opts(S.wallets.map(w => [w.id, w.name]), f.wallet)}</select>
     <label>Note</label><input id="f_note" value="${esc(f.note)}" placeholder="Optional">
-    ${f.type === 'expense' ? `<label>🔒 Locked rate for this expense (1 AED = ? INR)</label><input id="f_rate" type="number" step="any" value="${f.rate ?? rateFor(f.date)}">` : ''}
+    ${f.type === 'income' ? `<label class="chk"><input type="checkbox" id="f_live" ${f.locked ? '' : 'checked'}> Follow today's live rate (updates every day)</label>` : ''}
+    ${needRate() ? `<label>🔒 Rate for ${esc(f.date)} (1 AED = ? INR) – edit if your provider gave a different rate</label><input id="f_rate" type="number" step="any" value="${f.rate ?? rateFor(f.date)}">` : ''}
     <div class="btns">${t ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
     hint();
   };
   const read = () => {
     f.amount = $('#f_amt').value; f.cur = $('#f_cur').value; f.cat = $('#f_cat').value; f.date = $('#f_date').value || today();
     f.wallet = $('#f_wal').value; f.note = $('#f_note').value; if ($('#f_rate')) f.rate = parseFloat($('#f_rate').value) || null;
+    if ($('#f_live')) f.locked = !$('#f_live').checked;
   };
   const hint = () => {
-    const a = parseFloat($('#f_amt').value) || 0, r = f.type === 'expense' ? (parseFloat($('#f_rate')?.value) || rateFor(f.date)) : live();
+    const a = parseFloat($('#f_amt').value) || 0, r = needRate() ? (parseFloat($('#f_rate')?.value) || rateFor(f.date)) : live();
     const other = f.cur === 'AED' ? 'INR' : 'AED', v = conv(a, f.cur, other, r);
-    $('#f_hint').innerHTML = f.type === 'expense'
-      ? `≈ <b>${fmt(v, other)}</b> at ${r.toFixed(2)} · 🔒 this value is locked and will not change later.`
+    $('#f_hint').innerHTML = needRate()
+      ? `≈ <b>${fmt(v, other)}</b> at ${r.toFixed(2)} · 🔒 this value is locked and will not change later.${f.date < today() ? ' (rate of ' + f.date + ')' : ' (live rate)'}`
       : `≈ <b>${fmt(v, other)}</b> at today's ${r.toFixed(2)} · ↻ will follow the live rate.`;
+  };
+  let tk = 0;
+  const applyDateRate = async () => {
+    const el = $('#f_rate'); if (!el || rateTouched.v) return;
+    const d = f.date, my = ++tk;
+    if (d >= today()) { el.value = live(); return hint(); }
+    if (S.rates[d]) { el.value = S.rates[d]; return hint(); }
+    $('#f_hint').textContent = `Fetching the rate for ${d}…`;
+    const r = await fetchRateForDate(d);
+    if (my !== tk || rateTouched.v || !$('#f_rate')) return;
+    if (r) $('#f_rate').value = r; else { $('#f_rate').value = rateFor(d); toast('No rate found for that date. Using the nearest known rate – you can edit it.'); }
+    hint();
   };
   draw();
   const sh = $('#sheet');
-  sh.onclick = e => {
+  sh.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.t) { read(); f.type = b.dataset.t; f.cat = CATS[f.type][0][0]; draw(); }
     else if (b.dataset.x === 'close') closeSheet();
@@ -229,15 +256,17 @@ function txSheet(id) {
     else if (b.dataset.x === 'ok') {
       read(); const a = parseFloat(f.amount);
       if (!(a > 0)) return toast('Enter an amount greater than 0');
+      if (needRate() && !rateTouched.v && f.date < today() && !S.rates[f.date]) { const r = await fetchRateForDate(f.date); if (r) f.rate = r; }
       const rec = { id: t ? t.id : uid(), ts: t ? t.ts : Date.now(), type: f.type, amount: a, cur: f.cur, cat: f.cat, date: f.date, wallet: f.wallet, note: f.note.trim(),
-        rate: f.type === 'expense' ? (f.rate || rateFor(f.date)) : rateFor(f.date) };
+        rate: needRate() ? (f.rate || rateFor(f.date)) : rateFor(f.date), locked: f.type === 'income' && f.locked };
       S.tx = t ? S.tx.map(x => x.id === id ? rec : x) : [...S.tx, rec];
       ym = rec.date.slice(0, 7); save(); closeSheet(); render();
     }
   };
   sh.oninput = e => {
     if (e.target.id === 'f_rate') rateTouched.v = true;
-    if (e.target.id === 'f_date' && !rateTouched.v && $('#f_rate')) { f.date = e.target.value || today(); $('#f_rate').value = rateFor(f.date); }
+    if (e.target.id === 'f_live') { read(); draw(); if (f.locked) applyDateRate(); return; }
+    if (e.target.id === 'f_date') { f.date = e.target.value || today(); applyDateRate(); }
     if (e.target.id === 'f_wal') { const w = S.wallets.find(x => x.id === e.target.value); if (w) $('#f_cur').value = w.cur; }
     f.cur = $('#f_cur').value; f.date = $('#f_date').value || today(); hint();
   };
@@ -294,6 +323,10 @@ function walletSheet(id) {
 }
 
 /* ---------- events ---------- */
+document.addEventListener('change', e => {
+  const k = e.target.dataset && e.target.dataset.rd; if (!k) return;
+  const r = parseFloat(e.target.value); if (r > 0) { S.rates[k] = r; if (k === today()) S.live.rate = r; save(); render(); toast('Rate saved for ' + k); }
+});
 document.addEventListener('click', e => {
   if (e.target.id === 'modal') return closeSheet();
   if (e.target.closest('#rateChip')) { tab = 'settings'; return render(); }
