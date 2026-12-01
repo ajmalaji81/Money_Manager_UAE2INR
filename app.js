@@ -30,6 +30,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const defaults = () => ({
   view: 'INR',
   theme: { mode: 'auto', accent: '#2fb44a' },
+  rateSource: 'wise',
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
@@ -106,7 +107,11 @@ async function fetchRateForDate(date) {
 /* ---------- live rate ---------- */
 async function fetchRate(force) {
   if (S.live.manual && !force) { S.rates[today()] = S.live.rate; saveLocal(); return; }
-  if (!force && S.live.date === today() && !S.live.manual) return;
+  const fresh = S.live.date === today() && S.live.ts && Date.now() - S.live.ts < 30 * 60 * 1000;
+  if (!force && fresh && !S.live.manual) return;
+  const done = (r, source) => { S.live = { rate: +Number(r).toFixed(4), date: today(), manual: false, source, ts: Date.now() }; S.rates[today()] = S.live.rate; saveLocal(); render(); return true; };
+  const wantWise = cloudOn() && (S.rateSource || 'wise') === 'wise';
+  if (wantWise) { try { const j = await api('rate'); if (j.rate > 0) return done(j.rate, 'Wise'); } catch (e) {} }
   const srcs = [
     ['https://open.er-api.com/v6/latest/AED', j => j.rates.INR],
     ['https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/aed.json', j => j.aed.inr]
@@ -114,10 +119,7 @@ async function fetchRate(force) {
   for (const [u, pick] of srcs) {
     try {
       const j = await (await fetch(u)).json(), r = Number(pick(j));
-      if (r > 0) {
-        S.live = { rate: +r.toFixed(4), date: today(), manual: false };
-        S.rates[today()] = S.live.rate; saveLocal(); render(); return true;
-      }
+      if (r > 0) { if (wantWise) toast('Wise rate is unavailable right now. Using the market rate.'); return done(r, 'Market'); }
     } catch (e) {}
   }
   S.rates[today()] = S.rates[today()] || S.live.rate; saveLocal();
@@ -233,7 +235,7 @@ const txCat = t => catById(t.catId) || { name: t.cat || 'Other', icon: 'e:📦' 
 function renderTop() {
   const l = S.live;
   const stale = l.date !== today();
-  $('#rateChip').innerHTML = stale ? `⚠ Rate <b>₹${l.rate.toFixed(2)}</b> is old · tap to set today's` : `1 AED = <b>₹${l.rate.toFixed(2)}</b> · today${l.manual ? ' (manual)' : ''}`;
+  $('#rateChip').innerHTML = stale ? `⚠ Rate <b>₹${l.rate.toFixed(4)}</b> is old · tap to set today's` : `1 AED = <b>₹${l.rate.toFixed(4)}</b> · ${l.manual ? 'manual' : (l.source || 'today')}`;
   document.querySelectorAll('#viewSwitch button').forEach(b => b.classList.toggle('on', b.dataset.cur === S.view));
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   { const sy = $('#sync'); if (sy) renderSync(sy); }
@@ -417,7 +419,8 @@ function vSettings() {
   <div class="card"><h3>Today's AED → INR rate</h3>
     <div class="two"><input id="s_rate" type="number" step="any" value="${live()}"><button class="btn p" data-a="setrate">Save manual rate</button></div>
     <div class="btns"><button class="btn" data-a="refresh">↻ Fetch live rate now</button></div>
-    <div class="hint">Rate is fetched automatically once a day. Saving a manual rate changes <b>today's</b> rate only — old expenses never change.</div></div>
+    <label>Rate source</label><div class="seg"><button class="${(S.rateSource || 'wise') === 'wise' ? 'on a' : ''}" data-a="rsrc" data-s="wise">Wise</button><button class="${S.rateSource === 'market' ? 'on a' : ''}" data-a="rsrc" data-s="market">Market (free)</button></div>
+    <div class="hint">Using now: <b>${S.live.manual ? 'Manual rate' : (S.live.source || '—')}</b>${S.live.ts ? ' · updated ' + new Date(S.live.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}.<br>${cloudOn() ? 'Wise is read by your Hostinger server. If it cannot be reached, the app uses the market rate.' : 'Wise needs your Hostinger server, so this version uses the market rate.'}<br>The rate refreshes while you use the app. Saving a manual rate changes <b>today's</b> rate only; old expenses never change.</div></div>
   <div class="card"><h3>Rate by date (edit any)</h3><div class="hint" style="margin:0 0 8px">Used when you add an entry with that date. Entries already saved keep their own rate.</div>${hist || '<div class="empty">Nothing yet.</div>'}</div>
   <div class="card"><h3>How the rates work</h3><div class="how">
    <b>🔒 Expenses</b> save the rate on the day you add them. They never change, even if the rate moves tomorrow.<br>
@@ -920,6 +923,7 @@ document.addEventListener('click', e => {
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
   else if (a === 'edit') txSheet(id);
+  else if (a === 'rsrc') { S.rateSource = el.dataset.s; save(); fetchRate(true).then(() => render()); }
   else if (a === 'rrange') { rRange = el.dataset.r; render(); }
   else if (a === 'rprev' || a === 'rnext') { const n = +rRange || 1, nx = shiftMonth(rYm, a === 'rprev' ? -n : n); rYm = nx > today().slice(0, 7) ? today().slice(0, 7) : nx; render(); }
   else if (a === 'rquick') { const q = el.dataset.q, d = new Date(); rTo = today(); if (q === 'year') rFrom = d.getFullYear() + '-01-01'; else { d.setDate(d.getDate() - (+q - 1)); rFrom = dstr(d); } rRange = 'custom'; render(); }
@@ -987,5 +991,6 @@ booting = false;
 applyTheme();
 render();
 fetchRate();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRate(); });
 if (cloudOn()) { if (AUTH.token) reconcile(); else { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip) authSheet('login'); } }
 if (false && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

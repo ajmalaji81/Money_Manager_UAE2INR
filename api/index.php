@@ -34,6 +34,7 @@ try {
     $db->exec("CREATE TABLE IF NOT EXISTS mm_users (id $pk, email VARCHAR(190) NOT NULL UNIQUE, pass_hash VARCHAR(255) NOT NULL, created_at $big NOT NULL)");
     $db->exec("CREATE TABLE IF NOT EXISTS mm_sessions (token_hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, expires_at $big NOT NULL)");
     $db->exec("CREATE TABLE IF NOT EXISTS mm_data (user_id INT PRIMARY KEY, data $txt NOT NULL, updated_at $big NOT NULL)");
+    $db->exec("CREATE TABLE IF NOT EXISTS mm_cache (k VARCHAR(100) PRIMARY KEY, v $txt NOT NULL, ts $big NOT NULL)");
     $db->exec("CREATE TABLE IF NOT EXISTS mm_attempts (k VARCHAR(255) NOT NULL, ts $big NOT NULL)");
 } catch (Throwable $e) {
     fail(500, 'Cannot connect to the database. Check the details in api/config.php.');
@@ -44,6 +45,18 @@ if (!is_array($in)) fail(400, 'Bad request.');
 $action = (string) ($in['action'] ?? '');
 $now = (int) round(microtime(true) * 1000);
 
+function http_get(string $url): ?string {
+    $ua = 'Mozilla/5.0 (compatible; MoneyManager)';
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 8, CURLOPT_FOLLOWLOCATION => true, CURLOPT_USERAGENT => $ua, CURLOPT_HTTPHEADER => ['Accept: application/json']]);
+        $r = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); curl_close($ch);
+        return ($r !== false && $code === 200) ? (string) $r : null;
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => 8, 'header' => "Accept: application/json\r\nUser-Agent: $ua\r\n"]]);
+    $r = @file_get_contents($url, false, $ctx);
+    return $r === false ? null : $r;
+}
 function q(PDO $db, string $sql, array $p = []): PDOStatement { $s = $db->prepare($sql); $s->execute($p); return $s; }
 
 function newSession(PDO $db, int $uid, int $now): string {
@@ -86,6 +99,20 @@ if ($action === 'register') {
     if (!$ok) { throttle($db, $key, $now, true); fail(401, 'Wrong email or password.'); }
     q($db, 'DELETE FROM mm_attempts WHERE k=?', [$key]);
     echo json_encode(['token' => newSession($db, (int) $u['id'], $now), 'email' => $email]);
+} elseif ($action === 'rate') {
+    // Live AED -> INR rate from Wise (same number as wise.com/in/currency-converter/aed-to-inr-rate), cached 5 minutes.
+    $row = q($db, "SELECT v, ts FROM mm_cache WHERE k='wise_aed_inr'")->fetch(PDO::FETCH_ASSOC);
+    if ($row && $now - (int) $row['ts'] < 300000) { echo json_encode(['rate' => (float) $row['v'], 'source' => 'wise', 'time' => (int) $row['ts']]); exit; }
+    $raw = http_get($cfg['wise_url'] ?? 'https://wise.com/rates/live?source=AED&target=INR');
+    $j = $raw ? json_decode($raw, true) : null;
+    $val = is_array($j) ? (float) ($j['value'] ?? $j['rate'] ?? 0) : 0.0;
+    if ($val > 5 && $val < 100) {
+        if ($row) q($db, "UPDATE mm_cache SET v=?, ts=? WHERE k='wise_aed_inr'", [(string) $val, $now]);
+        else q($db, "INSERT INTO mm_cache (k, v, ts) VALUES ('wise_aed_inr', ?, ?)", [(string) $val, $now]);
+        echo json_encode(['rate' => $val, 'source' => 'wise', 'time' => $now]); exit;
+    }
+    if ($row && $now - (int) $row['ts'] < 7200000) { echo json_encode(['rate' => (float) $row['v'], 'source' => 'wise', 'time' => (int) $row['ts'], 'stale' => true]); exit; }
+    fail(502, 'Wise rate is not available right now.');
 } elseif ($action === 'logout') {
     q($db, 'DELETE FROM mm_sessions WHERE token_hash=?', [hash('sha256', (string) ($in['token'] ?? ''))]);
     echo json_encode(['ok' => true]);
