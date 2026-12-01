@@ -68,7 +68,7 @@ async function fetchRate(force) {
     } catch (e) {}
   }
   S.rates[today()] = S.rates[today()] || S.live.rate; save();
-  toast('Offline – using last known rate. You can set it manually in Settings.');
+  toast("Couldn't fetch the rate. Set today's rate in Settings.");
   render(); return false;
 }
 
@@ -83,7 +83,8 @@ const walletName = id => (S.wallets.find(w => w.id === id) || { name: '—' }).n
 /* ---------- header ---------- */
 function renderTop() {
   const l = S.live;
-  $('#rateChip').innerHTML = `1 AED = <b>₹${l.rate.toFixed(2)}</b> · today${l.manual ? ' (manual)' : ''}`;
+  const stale = l.date !== today();
+  $('#rateChip').innerHTML = stale ? `⚠ Rate <b>₹${l.rate.toFixed(2)}</b> is old · tap to set today's` : `1 AED = <b>₹${l.rate.toFixed(2)}</b> · today${l.manual ? ' (manual)' : ''}`;
   document.querySelectorAll('#viewSwitch button').forEach(b => b.classList.toggle('on', b.dataset.cur === S.view));
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   $('#fab').style.display = ['tx', 'debts', 'wallets'].includes(tab) ? '' : 'none';
@@ -295,6 +296,7 @@ function walletSheet(id) {
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
   if (e.target.id === 'modal') return closeSheet();
+  if (e.target.closest('#rateChip')) { tab = 'settings'; return render(); }
   const cur = e.target.closest('#viewSwitch button');
   if (cur) { S.view = cur.dataset.cur; save(); return render(); }
   const nav = e.target.closest('#nav button');
@@ -326,4 +328,4 @@ document.addEventListener('click', e => {
 
 render();
 fetchRate();
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (false && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
