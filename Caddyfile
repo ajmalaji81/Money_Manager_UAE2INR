@@ -1,0 +1,5 @@
+# {$DOMAIN} comes from .env, e.g. moneymanager.ajmalaji.tech. Caddy gets and renews the HTTPS certificate by itself.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:80
+}

@@ -14,8 +14,13 @@ function fail(int $code, string $msg, array $extra = []): void {
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') fail(405, 'Use POST.');
 $cfgFile = __DIR__ . '/config.php';
-if (!is_file($cfgFile)) fail(500, 'Server is not set up yet. Copy api/config.sample.php to api/config.php and fill in your database details.');
-$cfg = require $cfgFile;
+if (is_file($cfgFile)) {
+    $cfg = require $cfgFile;
+} elseif (getenv('MM_DB_NAME')) {   // Docker: settings come from environment variables
+    $cfg = ['driver' => 'mysql', 'host' => getenv('MM_DB_HOST') ?: 'db', 'name' => getenv('MM_DB_NAME'), 'user' => getenv('MM_DB_USER'), 'pass' => getenv('MM_DB_PASS')];
+} else {
+    fail(500, 'Server is not set up yet. Copy api/config.sample.php to api/config.php and fill in your database details.');
+}
 
 try {
     if (($cfg['driver'] ?? 'mysql') === 'sqlite') {
