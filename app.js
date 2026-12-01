@@ -31,6 +31,7 @@ const defaults = () => ({
   view: 'INR',
   theme: { mode: 'auto', accent: '#2fb44a' },
   rateSource: 'wise',
+  carry: true,
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
@@ -185,8 +186,8 @@ function animateCounts() {
     requestAnimationFrame(step);
   });
 }
-function hero(label, key, val, a, b) {
-  return `<div class="hero"><small>${label}</small><span class="big">${cnt(key, val, 'span')}</span>${a ? `<div class="pair"><div class="pl"><small>${a[0]}</small>${cnt(key + 'a', a[1])}</div><div class="pl"><small>${b[0]}</small>${cnt(key + 'b', b[1])}</div></div>` : ''}</div>`;
+function hero(label, key, val, a, b, extra = '') {
+  return `<div class="hero"><small>${label}</small><span class="big">${cnt(key, val, 'span')}</span>${extra}${a ? `<div class="pair"><div class="pl"><small>${a[0]}</small>${cnt(key + 'a', a[1])}</div><div class="pl"><small>${b[0]}</small>${cnt(key + 'b', b[1])}</div></div>` : ''}</div>`;
 }
 const PAL = ['#5b8cff', '#ff6b70', '#f5a524', '#34c38f', '#a66cff', '#14b8a6', '#ec4899', '#8a94a6'];
 function donut(items, total, label) {
@@ -263,14 +264,22 @@ function renderTop() {
 function monthNav() {
   return `<div class="mnav"><button data-a="pm">‹</button><b>${monthLabel(ym)}</b><button data-a="nm">›</button></div>`;
 }
+// cash balance at the start of month m: wallet starting balances + everything dated before it
+function openingBalance(m) {
+  const start = m + '-01', r = live(); let b = S.wallets.reduce((a, w) => a + conv(+w.initial || 0, w.cur, S.view, r), 0);
+  S.tx.filter(t => t.date < start).forEach(t => b += (t.type === 'income' ? 1 : -1) * txVal(t));
+  S.loans.filter(l => l.wallet && l.date < start).forEach(l => b += (l.kind === 'lent' ? -1 : 1) * conv(l.amount, l.cur, S.view, r));
+  S.pays.filter(y => y.wallet && y.date < start).forEach(y => { const l = S.loans.find(x => x.id === y.loanId); b += (l && l.kind === 'lent' ? 1 : -1) * conv(y.amount, y.cur, S.view, r); });
+  return b;
+}
 function monthLoanItems(m) {
   const pn = id => (S.people.find(p => p.id === id) || { name: '?' }).name;
   const items = [];
-  S.loans.filter(l => l.date.startsWith(m)).forEach(l => items.push({ k: 'loan', id: l.id, date: l.date, ts: l.ts || 0, personId: l.personId, flow: l.kind === 'lent' ? -1 : 1,
+  S.loans.filter(l => l.date.startsWith(m)).forEach(l => items.push({ k: 'loan', id: l.id, wallet: l.wallet, date: l.date, ts: l.ts || 0, personId: l.personId, flow: l.kind === 'lent' ? -1 : 1,
     amount: l.amount, cur: l.cur, icon: l.kind === 'lent' ? '📤' : '📥', title: (l.kind === 'lent' ? 'Loan given · ' : 'Debt taken · ') + pn(l.personId), sub: [l.title, l.wallet && walletName(l.wallet), l.note].filter(Boolean).join(' · ') }));
   S.pays.filter(y => y.date.startsWith(m)).forEach(y => {
     const l = S.loans.find(x => x.id === y.loanId); if (!l) return; const lent = l.kind === 'lent';
-    items.push({ k: 'pay', id: y.id, date: y.date, ts: y.ts || 0, personId: l.personId, flow: lent ? 1 : -1, amount: y.amount, cur: y.cur, icon: lent ? '✅' : '💸',
+    items.push({ k: 'pay', id: y.id, wallet: y.wallet, date: y.date, ts: y.ts || 0, personId: l.personId, flow: lent ? 1 : -1, amount: y.amount, cur: y.cur, icon: lent ? '✅' : '💸',
       title: (lent ? 'Received from ' : 'Paid to ') + pn(l.personId), sub: [loanName(l), y.wallet && walletName(y.wallet), y.note].filter(Boolean).join(' · ') });
   });
   return items;
@@ -279,8 +288,10 @@ function vTx() {
   const list = monthTx(ym), inc = sumBy(list, 'income'), exp = sumBy(list, 'expense');
   const li = monthLoanItems(ym), liv = x => conv(x.amount, x.cur, S.view, live());
   const out = li.filter(x => x.flow < 0).reduce((a, x) => a + liv(x), 0), inn = li.filter(x => x.flow > 0).reduce((a, x) => a + liv(x), 0);
-  let h = monthNav() + hero('Balance this month', 'tb', inc - exp, ['Income ↑', inc], ['Expense ↓', exp])
-    + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not counted in income or expense)</div>` : '');
+  const carry = S.carry !== false, open = carry ? openingBalance(ym) : 0, loanNet = li.filter(x => x.wallet).reduce((a, x) => a + x.flow * liv(x), 0);
+  const note = carry ? `<div class="carry">↩ Brought forward <b class="cnt" data-k="to" data-v="${open}">${fmt(open)}</b></div>` : '';
+  let h = monthNav() + hero(carry ? 'Closing balance' : 'Balance this month', 'tb', open + inc - exp + loanNet, ['Income ↑', inc], ['Expense ↓', exp], note)
+    + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not income or expense; included in the balance when a wallet is chosen)</div>` : '');
   const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
   if (!items.length) return h + `<div class="card empty">${ILLU}<br>No transactions this month.<br>Tap ＋ to add your first one.</div>`;
   let cur = '', body = '';
@@ -431,7 +442,9 @@ function vSettings() {
   const look = `<div class="card"><h3>Appearance</h3><label>Mode</label><div class="seg">${[['auto', '🌓 Auto'], ['light', '☀️ Light'], ['dark', '🌙 Dark']].map(([m, l]) => `<button class="${th.mode === m ? 'on a' : ''}" data-a="tmode" data-m="${m}">${l}</button>`).join('')}</div>
     <label>Accent colour</label><div class="swatches">${ACCENTS.map(c => `<button class="sw${th.accent === c ? ' on' : ''}" data-a="taccent" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}<div class="sw custom" title="Pick any colour"><input type="color" id="t_custom" value="${th.accent || '#2fb44a'}"></div></div>
     <div class="hint">Auto follows your phone's light or dark setting. The accent colour changes buttons, highlights and cards everywhere.</div></div>`;
-  return `<h2>Settings</h2>${look}${acct}
+  const bal = `<div class="card"><h3>Monthly balance</h3><div class="seg"><button class="${S.carry !== false ? 'on a' : ''}" data-a="carry" data-v="1">Carry forward</button><button class="${S.carry === false ? 'on a' : ''}" data-a="carry" data-v="0">Start each month at 0</button></div>
+    <div class="hint">Carry forward: each month opens with the balance left from all earlier months (wallet starting balances, income, expenses, and loans with a wallet). The closing balance of one month is the opening balance of the next.</div></div>`;
+  return `<h2>Settings</h2>${look}${bal}${acct}
   <div class="card"><h3>Today's AED → INR rate</h3>
     <div class="two"><input id="s_rate" type="number" step="any" value="${live()}"><button class="btn p" data-a="setrate">Save manual rate</button></div>
     <div class="btns"><button class="btn" data-a="refresh">↻ Fetch live rate now</button></div>
@@ -939,6 +952,7 @@ document.addEventListener('click', e => {
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
   else if (a === 'edit') txSheet(id);
+  else if (a === 'carry') { S.carry = el.dataset.v === '1'; save(); render(); }
   else if (a === 'rsrc') { S.rateSource = el.dataset.s; save(); fetchRate(true).then(() => render()); }
   else if (a === 'rrange') { rRange = el.dataset.r; render(); }
   else if (a === 'rprev' || a === 'rnext') { const n = +rRange || 1, nx = shiftMonth(rYm, a === 'rprev' ? -n : n); rYm = nx > today().slice(0, 7) ? today().slice(0, 7) : nx; render(); }

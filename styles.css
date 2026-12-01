@@ -202,3 +202,4 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 4px color-m
 .row .m small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vb-wrap.dense{gap:2px}.dense .vbars i{width:min(9px,42%)}.dense .vb small{font-size:9.5px;overflow:visible;white-space:nowrap}
 .chips.rng{flex-wrap:nowrap;gap:5px}.chips.rng button{flex:1;padding:8px 4px;font-size:12.5px;white-space:nowrap}
+.hero .carry{display:inline-flex;gap:6px;align-items:center;margin:0 0 14px;font-size:13px;background:rgba(255,255,255,.17);backdrop-filter:blur(6px);padding:5px 12px;border-radius:99px}.hero .big{margin-bottom:12px}
