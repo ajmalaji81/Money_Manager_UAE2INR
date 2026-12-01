@@ -96,3 +96,6 @@ input,select{width:100%;padding:11px;border-radius:10px;border:1px solid var(--l
 .plus{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:var(--card);flex:none;font-size:16px}
 .trow.pick{cursor:pointer}.trow.pick.sel{background:color-mix(in srgb,var(--green) 14%,transparent);border-radius:10px}
 .srow{display:flex;justify-content:space-between;font-size:13px;color:var(--mut);padding:3px 0}.srow b{color:var(--tx);font-weight:600}
+.sync{font-size:13px;color:var(--mut);background:var(--card);border:1px solid var(--line);padding:7px 10px;border-radius:99px;cursor:pointer;white-space:nowrap}.sync[hidden]{display:none}
+.top{flex-wrap:wrap}
+@media(max-width:700px){.sync span{display:none}.sync{padding:6px 9px}}
