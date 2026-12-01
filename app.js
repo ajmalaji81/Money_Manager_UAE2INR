@@ -25,11 +25,22 @@ const defaults = () => ({
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
-  tx: [], debts: []
+  tx: [], people: [], ledger: [], debts: []
 });
 let S;
 try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = defaults(); }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+// migrate old single-entry debts into the person ledger
+if (S.debts && S.debts.length) {
+  S.debts.forEach(d => {
+    let p = S.people.find(x => x.name.toLowerCase() === d.person.toLowerCase());
+    if (!p) { p = { id: uid(), name: d.person, phone: '' }; S.people.push(p); }
+    const base = { personId: p.id, amount: d.amount, cur: d.cur, date: d.date, due: d.due || '', note: d.note || '', ts: Date.now() };
+    S.ledger.push({ ...base, id: uid(), kind: d.kind === 'debt' ? 'borrowed' : 'lent' });
+    if (d.paid) S.ledger.push({ ...base, id: uid(), kind: d.kind === 'debt' ? 'paid' : 'got', note: 'Settled', due: '' });
+  });
+  S.debts = []; save();
+}
 let tab = 'tx', ym = today().slice(0, 7);
 
 /* ---------- money maths ---------- */
@@ -38,9 +49,7 @@ const live = () => S.live.rate;
 // the rate a transaction uses: expenses -> their own frozen rate, income -> live rate
 const isFrozen = t => t.type === 'expense' || t.locked;
 const txRate = t => isFrozen(t) ? t.rate : live();
-const debtRate = d => d.paid ? d.rate : live();
 const txVal = t => conv(t.amount, t.cur, S.view, txRate(t));
-const debtVal = d => conv(d.amount, d.cur, S.view, debtRate(d));
 const fmt = (n, cur = S.view) => (cur === 'INR' ? '₹' : 'AED ') + Number(n).toLocaleString(cur === 'INR' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const r2 = n => (Math.round(n * 100) / 100).toFixed(2);
 // best known rate for a given date (used for a new expense)
@@ -85,6 +94,11 @@ async function fetchRate(force) {
 }
 
 /* ---------- helpers ---------- */
+function ask(b) {
+  if (b.dataset.armed) return true;
+  b.dataset.armed = '1'; const t = b.textContent; b.textContent = 'Tap again to confirm';
+  setTimeout(() => { delete b.dataset.armed; b.textContent = t; }, 4000); return false;
+}
 function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 3200); }
 function monthLabel(s) { const [y, m] = s.split('-'); return new Date(y, m - 1, 1).toLocaleString('en', { month: 'long', year: 'numeric' }); }
 function shiftMonth(s, d) { const [y, m] = s.split('-').map(Number); const x = new Date(y, m - 1 + d, 1); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}`; }
@@ -149,19 +163,42 @@ function vWallets() {
   });
   return `<h2>Wallets</h2><div class="card sum" style="grid-template-columns:1fr"><div><small>Total (today's rate)</small><b>${fmt(total)}</b></div></div><div class="card">${rows}</div>`;
 }
+const KIND = { lent: ['📤', 'I lent money', -1], borrowed: ['📥', 'I borrowed money', 1], got: ['✅', 'They paid me back', 1], paid: ['💸', 'I paid them back', -1] };
+let dFilter = 'all', dQuery = '';
+function pStats(p) {
+  const o = { AED: 0, INR: 0 }, w = { AED: 0, INR: 0 };
+  S.ledger.filter(e => e.personId === p.id).forEach(e => {
+    if (e.kind === 'lent') o[e.cur] += e.amount; else if (e.kind === 'got') o[e.cur] -= e.amount;
+    else if (e.kind === 'borrowed') w[e.cur] += e.amount; else w[e.cur] -= e.amount;
+  });
+  const v = x => Math.max(0, conv(x.AED, 'AED', S.view, live()) + conv(x.INR, 'INR', S.view, live()));
+  return { o, w, ov: v(o), wv: v(w) };
+}
+const parts = (x, all) => ['AED', 'INR'].filter(c => x[c] > 0.005).map(c => fmt(x[c], c)).join(' + ');
+const foreign = x => ['AED', 'INR'].some(c => c !== S.view && x[c] > 0.005);
+function plist() {
+  const q = dQuery.trim().toLowerCase();
+  let ps = S.people.map(p => ({ p, ...pStats(p) })).filter(x => !q || x.p.name.toLowerCase().includes(q));
+  if (dFilter === 'owed') ps = ps.filter(x => x.ov > 0.005); else if (dFilter === 'owe') ps = ps.filter(x => x.wv > 0.005);
+  ps.sort((a, b) => Math.max(b.ov, b.wv) - Math.max(a.ov, a.wv) || a.p.name.localeCompare(b.p.name));
+  if (!ps.length) return `<div class="empty">${S.people.length ? 'No one matches.' : 'No people yet.<br>Tap ＋ to add a loan or debt for someone.'}</div>`;
+  return ps.map(({ p, o, w, ov, wv }) => {
+    const lines = (ov > 0.005 ? `<b class="inc">Owes you ${fmt(ov)}</b>${foreign(o) ? `<small>${parts(o)}</small>` : ''}` : '')
+      + (wv > 0.005 ? `<b class="exp">You owe ${fmt(wv)}</b>${foreign(w) ? `<small>${parts(w)}</small>` : ''}` : '')
+      || '<span class="tag live">settled</span>';
+    return `<div class="row" data-a="person" data-id="${p.id}"><div class="av">${esc(p.name.trim().charAt(0).toUpperCase())}</div>
+      <div class="m"><div>${esc(p.name)}</div><small>${S.ledger.filter(e => e.personId === p.id).length} entries${p.phone ? ' · ' + esc(p.phone) : ''}</small></div>
+      <div class="a">${lines}</div></div>`;
+  }).join('');
+}
 function vDebts() {
-  const open = S.debts.filter(d => !d.paid);
-  const owe = open.filter(d => d.kind === 'debt').reduce((a, d) => a + debtVal(d), 0);
-  const lent = open.filter(d => d.kind === 'loan').reduce((a, d) => a + debtVal(d), 0);
-  const sect = (title, kind) => {
-    const l = S.debts.filter(d => d.kind === kind).sort((a, b) => a.paid - b.paid || (a.due || '9').localeCompare(b.due || '9'));
-    return `<h3>${title}</h3><div class="card">${l.length ? l.map(d => `<div class="row" data-a="editd" data-id="${d.id}">
-      <div class="ico">${kind === 'debt' ? '📤' : '📥'}</div>
-      <div class="m"><div>${esc(d.person)} ${d.paid ? '<span class="tag live">settled</span>' : ''}</div><small>${d.due ? 'Due ' + d.due : 'No due date'}${d.note ? ' · ' + esc(d.note) : ''}</small></div>
-      <div class="a"><b class="${kind === 'debt' ? 'exp' : 'inc'}">${fmt(debtVal(d))}</b>${d.cur !== S.view ? `<small>${fmt(d.amount, d.cur)}</small>` : ''}</div></div>`).join('') : '<div class="empty">Nothing here.</div>'}</div>`;
-  };
-  return `<h2>Loans &amp; Debts</h2><div class="card sum"><div><small>I owe</small><b class="exp">${fmt(owe)}</b></div><div><small>Owed to me</small><b class="inc">${fmt(lent)}</b></div><div><small>Net</small><b>${fmt(lent - owe)}</b></div></div>`
-    + sect('Debts – money I owe', 'debt') + sect('Loans – money I lent', 'loan');
+  const st = S.people.map(pStats), owed = st.reduce((a, x) => a + x.ov, 0), owe = st.reduce((a, x) => a + x.wv, 0);
+  const chip = (f, l) => `<button data-a="dfilter" data-f="${f}" class="${dFilter === f ? 'on' : ''}">${l}</button>`;
+  return `<h2>Loans &amp; Debts</h2>
+  <div class="card sum"><div><small>They owe me</small><b class="inc">${fmt(owed)}</b></div><div><small>I owe</small><b class="exp">${fmt(owe)}</b></div><div><small>Net</small><b>${fmt(owed - owe)}</b></div></div>
+  <div class="chips">${chip('all', 'Everyone')}${chip('owed', '📤 They owe me')}${chip('owe', '📥 I owe')}<button data-a="newperson">＋ Person</button></div>
+  <input id="dq" placeholder="Search person…" value="${esc(dQuery)}" style="margin-bottom:12px">
+  <div class="card" id="plist">${plist()}</div>`;
 }
 function vReports() {
   const list = monthTx(ym);
@@ -188,7 +225,7 @@ function vSettings() {
   <div class="card"><h3>How the rates work</h3><div class="how">
    <b>🔒 Expenses</b> save the rate on the day you add them. They never change, even if the rate moves tomorrow.<br>
    <b>↻ Income</b> always shows the value at <b>today's</b> live rate.<br>
-   <b>🤝 Loans &amp; debts</b> follow the live rate until you mark them settled; then they freeze.<br>
+   <b>🤝 Loans &amp; debts</b> stay in the currency you gave or borrowed (AED 100 stays AED 100); their value in the other currency follows today's rate.<br>
    Example: spend AED 1 on 29 Nov at 24.50 → stays ₹24.50 forever. On 1 Dec the rate is 26 → a new AED 1 expense is ₹26.00.</div></div>
   <div class="card"><h3>Backup</h3><div class="btns"><button class="btn" data-a="export">⬇ Export</button><button class="btn" data-a="import">⬆ Import</button><button class="btn d" data-a="reset">Reset</button></div>
   <div class="hint">Data is stored on this device only. Export regularly.</div></div>`;
@@ -252,7 +289,7 @@ function txSheet(id) {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.t) { read(); f.type = b.dataset.t; f.cat = CATS[f.type][0][0]; draw(); }
     else if (b.dataset.x === 'close') closeSheet();
-    else if (b.dataset.x === 'del') { if (confirm('Delete this transaction?')) { S.tx = S.tx.filter(x => x.id !== id); save(); closeSheet(); render(); } }
+    else if (b.dataset.x === 'del') { if (ask(b)) { S.tx = S.tx.filter(x => x.id !== id); save(); closeSheet(); render(); } }
     else if (b.dataset.x === 'ok') {
       read(); const a = parseFloat(f.amount);
       if (!(a > 0)) return toast('Enter an amount greater than 0');
@@ -272,34 +309,77 @@ function txSheet(id) {
   };
 }
 
-function debtSheet(id) {
-  const d = S.debts.find(x => x.id === id);
-  const f = d ? { ...d } : { kind: 'debt', person: '', amount: '', cur: 'AED', date: today(), due: '', note: '', paid: false, rate: null };
-  const draw = () => {
-    sheet(`<div class="seg"><button class="e ${f.kind === 'debt' ? 'on' : ''}" data-k="debt">I owe (Debt)</button><button class="i ${f.kind === 'loan' ? 'on' : ''}" data-k="loan">I lent (Loan)</button></div>
-    <label>Person</label><input id="d_p" value="${esc(f.person)}" placeholder="Name">
-    <label>Amount</label><div class="amt"><input id="d_a" type="number" inputmode="decimal" step="any" value="${f.amount}"><select id="d_c">${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
-    <div class="two"><div><label>Date</label><input id="d_d" type="date" value="${f.date}"></div><div><label>Due date</label><input id="d_due" type="date" value="${f.due}"></div></div>
-    <label>Note</label><input id="d_n" value="${esc(f.note)}">
-    <div class="hint">${f.paid ? `Settled — frozen at 1 AED = ₹${f.rate.toFixed(2)}.` : 'Open — value follows the live rate until you mark it settled.'}</div>
-    <div class="btns">${d ? '<button class="btn d" data-x="del">Delete</button>' : ''}${d ? `<button class="btn" data-x="paid">${f.paid ? 'Reopen' : '✓ Settle'}</button>` : ''}<button class="btn p" data-x="ok">Save</button></div>`);
-  };
-  const read = () => { f.person = $('#d_p').value; f.amount = $('#d_a').value; f.cur = $('#d_c').value; f.date = $('#d_d').value; f.due = $('#d_due').value; f.note = $('#d_n').value; };
-  draw();
+function openPerson(id) {
+  const p = S.people.find(x => x.id === id); if (!p) return closeSheet();
+  const { o, w, ov, wv } = pStats(p);
+  const es = S.ledger.filter(e => e.personId === id).sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
+  sheet(`<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px"><div class="av" style="width:46px;height:46px;font-size:20px">${esc(p.name.trim().charAt(0).toUpperCase())}</div>
+    <div style="flex:1"><h3 style="margin:0">${esc(p.name)}</h3><small style="color:var(--mut)">${esc(p.phone || '')} ${esc(p.note || '')}</small></div><button class="btn" style="flex:none;padding:8px 12px" data-x="editp">Edit</button></div>
+   <div class="card sum" style="grid-template-columns:1fr 1fr"><div><small>Owes you</small><b class="inc">${fmt(ov)}</b><small>${parts(o) || '—'}</small></div><div><small>You owe</small><b class="exp">${fmt(wv)}</b><small>${parts(w) || '—'}</small></div></div>
+   <div class="seg g4">${Object.entries(KIND).map(([k, v]) => `<button data-k="${k}">${v[0]} ${v[1]}</button>`).join('')}</div>
+   <h3 style="margin-top:14px">History</h3>
+   ${es.length ? es.map(e => { const K = KIND[e.kind]; return `<div class="row" data-e="${e.id}"><div class="ico">${K[0]}</div><div class="m"><div>${K[1]}</div><small>${e.date}${e.due ? ' · due ' + e.due : ''}${e.note ? ' · ' + esc(e.note) : ''}</small></div><div class="a"><b class="${K[2] > 0 ? 'inc' : 'exp'}">${K[2] > 0 ? '+' : '−'}${fmt(e.amount, e.cur)}</b></div></div>`; }).join('') : '<div class="empty">No entries yet.</div>'}
+   <div class="btns"><button class="btn" data-x="close">Close</button></div>`);
   $('#sheet').oninput = null;
   $('#sheet').onclick = e => {
+    const b = e.target.closest('button'), r = e.target.closest('[data-e]');
+    if (b && b.dataset.k) return entrySheet(null, id, b.dataset.k);
+    if (b && b.dataset.x === 'close') return closeSheet();
+    if (b && b.dataset.x === 'editp') return personSheet(id);
+    if (r) entrySheet(r.dataset.e, id);
+  };
+}
+function personSheet(id) {
+  const p = S.people.find(x => x.id === id) || { name: '', phone: '', note: '' };
+  sheet(`<h3>${id ? 'Edit person' : 'New person'}</h3><label>Name</label><input id="p_n" value="${esc(p.name)}">
+   <label>Phone (optional)</label><input id="p_p" value="${esc(p.phone)}"><label>Note (optional)</label><input id="p_o" value="${esc(p.note || '')}">
+   <div class="btns">${id ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+  $('#sheet').oninput = null;
+  $('#sheet').onclick = e => {
+    const b = e.target.closest('button'); if (!b || !b.dataset.x) return; const x = b.dataset.x;
+    if (x === 'close') return id ? openPerson(id) : closeSheet();
+    if (x === 'del') { if (!ask(b)) return; S.people = S.people.filter(z => z.id !== id); S.ledger = S.ledger.filter(z => z.personId !== id); save(); closeSheet(); return render(); }
+    const name = $('#p_n').value.trim(); if (!name) return toast('Enter a name');
+    if (S.people.some(z => z.id !== id && z.name.toLowerCase() === name.toLowerCase())) return toast('This person is already in your list');
+    const rec = { id: id || uid(), name, phone: $('#p_p').value.trim(), note: $('#p_o').value.trim() };
+    S.people = id ? S.people.map(z => z.id === id ? rec : z) : [...S.people, rec];
+    save(); render(); id ? openPerson(id) : closeSheet();
+  };
+}
+function entrySheet(id, personId, kind) {
+  const old = S.ledger.find(x => x.id === id);
+  const f = old ? { ...old } : { personId: personId || (S.people[0] || {}).id || '__new', kind: kind || 'lent', amount: '', cur: 'AED', date: today(), due: '', note: '' };
+  const draw = () => {
+    sheet(`<div class="seg g4">${Object.entries(KIND).map(([k, v]) => `<button data-k="${k}" class="${k === 'lent' || k === 'got' ? 'i' : 'e'} ${f.kind === k ? 'on' : ''}">${v[0]} ${v[1]}</button>`).join('')}</div>
+    <label>Person</label><select id="e_p">${S.people.map(p => `<option value="${p.id}"${p.id === f.personId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new"${f.personId === '__new' ? ' selected' : ''}>＋ New person…</option></select>
+    <input id="e_new" placeholder="New person's name" style="margin-top:8px" ${f.personId === '__new' ? '' : 'hidden'}>
+    <label>Amount</label><div class="amt"><input id="e_a" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00"><select id="e_c">${opts([['AED', 'AED'], ['INR', 'INR']], f.cur)}</select></div>
+    <div class="two"><div><label>Date</label><input id="e_d" type="date" value="${f.date}"></div><div><label>Due date (optional)</label><input id="e_due" type="date" value="${f.due || ''}"></div></div>
+    <label>Note</label><input id="e_n" value="${esc(f.note || '')}" placeholder="Optional">
+    <div class="hint">Balances follow today's live rate, so AED 100 owed stays AED 100 and its ₹ value moves daily.</div>
+    <div class="btns">${old ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+  };
+  const read = () => { f.personId = $('#e_p').value; f.amount = $('#e_a').value; f.cur = $('#e_c').value; f.date = $('#e_d').value || today(); f.due = $('#e_due').value; f.note = $('#e_n').value; };
+  draw();
+  const back = pid => pid && S.people.some(p => p.id === pid) ? openPerson(pid) : closeSheet();
+  $('#sheet').oninput = e => { if (e.target.id === 'e_p') $('#e_new').hidden = e.target.value !== '__new'; };
+  $('#sheet').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.k) { read(); f.kind = b.dataset.k; draw(); return; }
-    const x = b.dataset.x; if (!x) return; read();
-    if (x === 'del') { if (!confirm('Delete?')) return; S.debts = S.debts.filter(z => z.id !== id); }
-    else {
-      const a = parseFloat(f.amount);
-      if (!f.person.trim() || !(a > 0)) return toast('Enter a name and amount');
-      if (x === 'paid') { f.paid = !f.paid; f.rate = f.paid ? live() : null; }
-      const rec = { ...f, id: d ? d.id : uid(), amount: a, person: f.person.trim() };
-      S.debts = d ? S.debts.map(z => z.id === id ? rec : z) : [...S.debts, rec];
+    if (b.dataset.k) { read(); f.kind = b.dataset.k; const nn = $('#e_new').value; draw(); $('#e_new').value = nn; return; }
+    const x = b.dataset.x; if (!x) return;
+    if (x === 'close') return back(personId);
+    if (x === 'del') { if (!ask(b)) return; S.ledger = S.ledger.filter(z => z.id !== id); save(); render(); return back(personId); }
+    read(); const a = parseFloat(f.amount); if (!(a > 0)) return toast('Enter an amount greater than 0');
+    let pid = f.personId;
+    if (pid === '__new') {
+      const name = $('#e_new').value.trim(); if (!name) return toast("Enter the new person's name");
+      let p = S.people.find(z => z.name.toLowerCase() === name.toLowerCase());
+      if (!p) { p = { id: uid(), name, phone: '', note: '' }; S.people.push(p); }
+      pid = p.id;
     }
-    save(); closeSheet(); render();
+    const rec = { id: old ? old.id : uid(), ts: old ? old.ts : Date.now(), personId: pid, kind: f.kind, amount: a, cur: f.cur, date: f.date, due: f.due, note: f.note.trim() };
+    S.ledger = old ? S.ledger.map(z => z.id === id ? rec : z) : [...S.ledger, rec];
+    save(); render(); back(personId);
   };
 }
 
@@ -312,7 +392,7 @@ function walletSheet(id) {
   $('#sheet').onclick = e => {
     const x = e.target.dataset.x; if (!x) return;
     if (x === 'close') return closeSheet();
-    if (x === 'del') { if (!confirm('Delete this wallet and its transactions?')) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); }
+    if (x === 'del') { if (!ask(e.target)) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); }
     else {
       const name = $('#w_n').value.trim(); if (!name) return toast('Enter a name');
       const rec = { id: id || uid(), name, cur: $('#w_c').value, initial: parseFloat($('#w_i').value) || 0 };
@@ -323,6 +403,7 @@ function walletSheet(id) {
 }
 
 /* ---------- events ---------- */
+document.addEventListener('input', e => { if (e.target.id === 'dq') { dQuery = e.target.value; $('#plist').innerHTML = plist(); } });
 document.addEventListener('change', e => {
   const k = e.target.dataset && e.target.dataset.rd; if (!k) return;
   const r = parseFloat(e.target.value); if (r > 0) { S.rates[k] = r; if (k === today()) S.live.rate = r; save(); render(); toast('Rate saved for ' + k); }
@@ -334,13 +415,15 @@ document.addEventListener('click', e => {
   if (cur) { S.view = cur.dataset.cur; save(); return render(); }
   const nav = e.target.closest('#nav button');
   if (nav) { tab = nav.dataset.tab; return render(); }
-  if (e.target.closest('#fab')) return tab === 'debts' ? debtSheet() : tab === 'wallets' ? walletSheet() : txSheet();
+  if (e.target.closest('#fab')) return tab === 'debts' ? entrySheet() : tab === 'wallets' ? walletSheet() : txSheet();
   const el = e.target.closest('[data-a]'); if (!el) return;
   const a = el.dataset.a, id = el.dataset.id;
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
   else if (a === 'edit') txSheet(id);
-  else if (a === 'editd') debtSheet(id);
+  else if (a === 'person') openPerson(id);
+  else if (a === 'newperson') personSheet();
+  else if (a === 'dfilter') { dFilter = el.dataset.f; render(); }
   else if (a === 'editw') walletSheet(id);
   else if (a === 'refresh') fetchRate(true).then(ok => ok && toast('Live rate updated'));
   else if (a === 'setrate') {
@@ -356,7 +439,7 @@ document.addEventListener('click', e => {
     i.onchange = () => i.files[0].text().then(t => { try { S = Object.assign(defaults(), JSON.parse(t)); save(); render(); toast('Imported'); } catch (x) { toast('Invalid file'); } });
     i.click();
   }
-  else if (a === 'reset') { if (confirm('Erase ALL data on this device?')) { S = defaults(); save(); fetchRate(true); render(); } }
+  else if (a === 'reset') { if (ask(el)) { S = defaults(); save(); fetchRate(true); render(); } }
 });
 
 render();

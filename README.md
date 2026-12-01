@@ -6,7 +6,7 @@ A Money Lover–style money manager that works on web and mobile (installable PW
 
 ## Features
 - Transactions (income / expense) by month, grouped by day, with categories and wallets
-- Wallets (AED and INR), Loans & Debts, Reports, Backup (export/import JSON)
+- Wallets (AED and INR), person-wise Loans & Debts (who owes me / who I owe, with payback history), Reports, Backup (export/import JSON)
 - **AED / INR switch** in the header: show every value in either currency
 
 ## How the exchange rate works
@@ -16,7 +16,7 @@ Rate = INR for 1 AED. Fetched automatically once a day (can be set manually in S
 |---|---|---|
 | Expense | Rate on the day you add it, saved with the entry | **Never** 🔒 |
 | Income | Today's live rate | Yes, follows the rate ↻ |
-| Loan / Debt | Live rate until settled, then frozen | Until settled |
+| Loan / Debt (per person) | Stays in the currency lent/borrowed; its value in the other currency follows today's rate | Yes, daily |
 
 Example: AED 1 expense on 29 Nov at 24.50 stays ₹24.50. On 1 Dec the rate is 26, so a new AED 1 expense is ₹26.00.
 
