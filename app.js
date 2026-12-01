@@ -106,7 +106,7 @@ async function fetchRateForDate(date) {
 
 /* ---------- live rate ---------- */
 async function fetchRate(force) {
-  if (S.live.manual && !force) { S.rates[today()] = S.live.rate; saveLocal(); return; }
+  if (S.live.manual && S.live.date === today() && !force) { S.rates[today()] = S.live.rate; saveLocal(); return; }
   const fresh = S.live.date === today() && S.live.ts && Date.now() - S.live.ts < 30 * 60 * 1000;
   if (!force && fresh && !S.live.manual) return;
   const done = (r, source) => { S.live = { rate: +Number(r).toFixed(4), date: today(), manual: false, source, ts: Date.now() }; S.rates[today()] = S.live.rate; saveLocal(); render(); return true; };
@@ -123,8 +123,24 @@ async function fetchRate(force) {
     } catch (e) {}
   }
   S.rates[today()] = S.rates[today()] || S.live.rate; saveLocal();
-  toast("Couldn't fetch the rate. Set today's rate in Settings.");
-  render(); return false;
+  render(); rateSheet(); return false;
+}
+
+let rateAsked = false;
+function rateSheet() {
+  if (rateAsked || !$('#modal').hidden) return; rateAsked = true;
+  sheet(`<h3>Set today's AED → INR rate</h3><div class="hint" style="margin:0">This version cannot look the rate up by itself. Open Wise, read the rate, and type it here. It takes a few seconds and applies to today only; old expenses never change.</div>
+    <a class="btn" style="display:block;text-align:center;text-decoration:none;margin-top:12px" href="https://wise.com/in/currency-converter/aed-to-inr-rate" target="_blank" rel="noopener">Open the Wise rate page ↗</a>
+    <label>1 AED = ? INR</label><input id="rs_v" type="number" step="any" inputmode="decimal" value="${live()}">
+    <div class="btns"><button class="btn" data-x="later">Later</button><button class="btn p" data-x="ok">Save rate</button></div>`);
+  const sh = $('#sheet'); sh.oninput = null;
+  sh.onclick = e => {
+    const x = e.target.dataset.x; if (!x) return;
+    if (x === 'later') return closeSheet();
+    const r = parseFloat($('#rs_v').value); if (!(r > 0)) return toast('Enter a valid rate');
+    S.live = { rate: r, date: today(), manual: true, source: 'Manual', ts: Date.now() }; S.rates[today()] = r; save(); closeSheet(); render(); toast("Today's rate saved");
+  };
+  sh.onkeydown = e => { if (e.key === 'Enter') sh.querySelector('[data-x=ok]').click(); };
 }
 
 /* ---------- helpers ---------- */
@@ -235,7 +251,7 @@ const txCat = t => catById(t.catId) || { name: t.cat || 'Other', icon: 'e:📦' 
 function renderTop() {
   const l = S.live;
   const stale = l.date !== today();
-  $('#rateChip').innerHTML = stale ? `⚠ Rate <b>₹${l.rate.toFixed(4)}</b> is old · tap to set today's` : `1 AED = <b>₹${l.rate.toFixed(4)}</b> · ${l.manual ? 'manual' : (l.source || 'today')}`;
+  $('#rateChip').innerHTML = stale ? `⚠ Rate <b>₹${l.rate.toFixed(4)}</b> is old · tap to set today's` : `1 AED = <b>₹${l.rate.toFixed(4)}</b> · ${l.manual ? (l.source && l.source !== 'Manual' ? l.source : 'manual') : (l.source || 'today')}`;
   document.querySelectorAll('#viewSwitch button').forEach(b => b.classList.toggle('on', b.dataset.cur === S.view));
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   { const sy = $('#sync'); if (sy) renderSync(sy); }
@@ -989,6 +1005,7 @@ migrateLedger();
 migrateCats();
 booting = false;
 applyTheme();
+if (window.MM_SEED && (S.live.date || '') < window.MM_SEED.date) { S.live = { rate: window.MM_SEED.rate, date: window.MM_SEED.date, manual: true, source: 'Wise (manual)', ts: Date.now() }; S.rates[window.MM_SEED.date] = window.MM_SEED.rate; saveLocal(); }
 render();
 fetchRate();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRate(); });
