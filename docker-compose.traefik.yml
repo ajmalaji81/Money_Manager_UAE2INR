@@ -26,3 +26,13 @@ services:
       - traefik.http.routers.moneymanager.service=moneymanager
       - traefik.http.services.moneymanager.loadbalancer.server.port=8000
       - traefik.http.middlewares.moneymanager-headers.headers.stsSeconds=31536000
+
+  # only used with the "localdb" profile (database on the same server)
+  db:
+    mem_limit: 768m
+    cpus: 0.75
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

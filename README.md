@@ -68,10 +68,21 @@ in `.env`, and run `docker compose up -d`.
 
 Update later with `git pull && sh deploy.sh`.
 
+### Database on the server instead
+
+In `.env` use `COMPOSE_PROFILES=localdb`, `DB_HOST=db` and a long random `DB_PASSWORD`.
+Back it up regularly and keep a copy off the server:
+
+```bash
+cd /docker/moneymanager
+docker compose exec -T db sh -c 'mysqldump --no-tablespaces -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' > backup.sql
+```
+
 ### Sharing the server with other apps
 
 Money Manager has its own folder, Compose project (`moneymanager`), containers, network and
-database, and is limited to 384 MB memory, half a CPU and 30 MB of logs.
+database. The web app is limited to 384 MB memory and half a CPU, a database on the server to
+768 MB and three quarters of a CPU, and each keeps at most 30 MB of logs.
 Traefik and the server hardware are still shared. Run `docker compose` commands only from
 `/docker/moneymanager`, never run `docker system prune` on this server, and never point `DB_*`
 at another app's database.
