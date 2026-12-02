@@ -1,1 +1,97 @@
-# Money_Manager_UAE2INR
+# Money Manager AED ⇄ INR
+
+Python (Flask) web app with accounts and cloud save in MySQL, packaged with Docker.
+Opening `index.html` directly still works offline, with data kept in the browser only.
+
+## 1. Test on this computer (Docker + local database)
+
+```powershell
+copy .env.example .env      # then set DB_PASSWORD
+docker compose up -d --build
+```
+
+Open http://localhost:8765 and create an account. Stop with `docker compose down`
+(data is kept; `docker compose down -v` deletes the local database).
+
+## 2. Use your Hostinger database
+
+1. hPanel → **Databases → Management**: create a database and user. Note the name, user and password.
+2. hPanel → **Databases → Remote MySQL**: add the public IP of the machine that runs Docker
+   (your PC or your VPS) for that database. Note the MySQL hostname shown there.
+3. In `.env`: delete the `COMPOSE_PROFILES=localdb` line and set `DB_HOST`, `DB_NAME`,
+   `DB_USER`, `DB_PASSWORD`. `localhost` will not work as `DB_HOST` from a container.
+4. If the local test database is running, stop it first (its data is kept):
+   `docker compose --profile localdb stop db`. Then run `docker compose up -d --build`.
+5. Check http://localhost:8765/health → `{"ok":true}`.
+
+The tables (`mm_users`, `mm_sessions`, `mm_data`) are created automatically.
+
+Notes:
+- A home internet IP can change. If `/health` stops working, update it in Remote MySQL.
+- The remote MySQL connection is not set up to use TLS. Running the app on a server close to
+  the database is safer and faster than connecting from home.
+
+## 3. Put it online (Hostinger VPS)
+
+Docker needs a **VPS**; Hostinger shared/web hosting plans are not meant to run containers.
+
+1. Point a domain or subdomain (DNS A record) at the VPS IP.
+2. Copy the project to the VPS (`git clone`), create `.env` with the database values, and add:
+   ```
+   COMPOSE_PROFILES=https
+   DOMAIN=money.example.com
+   TRUST_PROXY=1
+   ```
+   To keep the database in Docker on the VPS instead, use `COMPOSE_PROFILES=https,localdb` and `DB_HOST=db`.
+3. Open ports 80 and 443, then run `docker compose up -d --build`.
+4. Create your account, set `ALLOW_REGISTRATION=0`, and run `docker compose up -d` again.
+
+Do not log in over plain `http://` on a public address; your password would travel unencrypted.
+
+## Live site: moneymanager.ajmalaji.tech
+
+DNS: `A  moneymanager  187.126.126.213`. That server already runs Traefik, so use
+`docker-compose.traefik.yml` (not the Caddy profile above).
+
+In hPanel, create the database and allow `187.126.126.213` under **Remote MySQL**. Then on the server:
+
+```bash
+git clone https://github.com/ajmalaji81/Money_Manager_UAE2INR.git /docker/moneymanager
+cd /docker/moneymanager
+sh deploy.sh      # first run only creates .env
+nano .env         # fill in DB_HOST, DB_NAME, DB_USER, DB_PASSWORD
+sh deploy.sh
+```
+
+Then create your account at https://moneymanager.ajmalaji.tech, set `ALLOW_REGISTRATION=0`
+in `.env`, and run `docker compose up -d`.
+
+Update later with `git pull && sh deploy.sh`.
+
+## Moving your existing data
+
+Offline/browser data is separate from the new address. In the old copy use
+**Settings → Backup → Export**, then in the new app log in and use **Import**.
+
+## Run without Docker
+
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe server\app.py
+```
+This needs a reachable MySQL database in `.env` (`DB_HOST=db` only works inside Docker).
+
+## Troubleshooting
+
+| Problem | Check |
+|---|---|
+| "The database is not reachable" | `docker compose logs web`; DB_* values; Remote MySQL IP |
+| Live site shows 404 | `docker compose ps`; Traefik skips an unhealthy container, e.g. when the database is down |
+| Live site shows 502 or 504 | Traefik may not reach the container: check `docker network ls` and the Traefik container's network |
+| Save fails with large imported icons | the database's `max_allowed_packet` limit; remove some images |
+| Port 8765 already used | change `APP_PORT` in `.env` |
+
+## API
+
+`POST /api` with JSON `{ "action": "register|login|logout|get|put|rate", "token": "…" }`.
+Saves are versioned: if another device saved first, the server answers 409 and the app asks which copy to keep.

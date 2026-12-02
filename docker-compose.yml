@@ -1,0 +1,56 @@
+# Hostinger database:  fill DB_* in .env, then   docker compose up -d --build
+# Local test database: keep COMPOSE_PROFILES=localdb in .env (or --profile localdb)
+# Public server + HTTPS: add the "https" profile and set DOMAIN
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    environment:
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-money_manager}
+      DB_USER: ${DB_USER:-money}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-1}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8765}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
+  db:
+    profiles: [localdb]
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-money_manager}
+      MYSQL_USER: ${DB_USER:-money}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - dbdata:/var/lib/mysql
+    healthcheck:
+      # TCP check, so it only passes once first-time initialisation has finished
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  caddy:
+    profiles: [https]
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to web:8000
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddydata:/data
+    depends_on:
+      - web
+
+volumes:
+  dbdata:
+  caddydata:

@@ -1,0 +1,362 @@
+"""Money Manager (AED <-> INR) - Python web app.
+
+Serves the existing frontend and the single JSON endpoint that app.js calls:
+POST /api  {action: register|login|logout|get|put|rate, token, ...}
+Data is stored in MySQL / MariaDB (local container or Hostinger).
+"""
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
+import pymysql
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash, generate_password_hash
+
+ROOT = Path(__file__).resolve().parent.parent
+
+try:  # lets "python server/app.py" pick up .env without Docker
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env")
+except ImportError:
+    pass
+
+
+def env(name, default=""):
+    return os.environ.get(name) or default
+
+
+DB = dict(
+    host=env("DB_HOST", "127.0.0.1"),
+    port=int(env("DB_PORT", "3306")),
+    user=env("DB_USER", "money"),
+    password=env("DB_PASSWORD"),
+    database=env("DB_NAME", "money_manager"),
+)
+ALLOW_REGISTRATION = env("ALLOW_REGISTRATION", "1") == "1"
+SESSION_DAYS = int(env("SESSION_DAYS", "90"))
+MAX_BODY = 15 * 1024 * 1024
+
+# Only these files are ever served. Never serve the project root: it holds .env.
+PUBLIC_FILES = {"index.html", "app.js", "icons.js", "styles.css", "manifest.webmanifest", "sw.js", "icons/icon.svg"}
+
+app = Flask(__name__, static_folder=None)
+app.config["MAX_CONTENT_LENGTH"] = MAX_BODY
+if env("TRUST_PROXY") == "1":
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+log = logging.getLogger("money")
+
+
+class ApiError(Exception):
+    def __init__(self, status, message, **extra):
+        super().__init__(message)
+        self.status, self.body = status, {"error": message, **extra}
+
+
+# ---------- database ----------
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS mm_users (
+        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        email VARCHAR(190) NOT NULL UNIQUE,
+        password_hash VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS mm_sessions (
+        token_hash CHAR(64) PRIMARY KEY,
+        user_id INT UNSIGNED NOT NULL,
+        expires_at BIGINT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES mm_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS mm_data (
+        user_id INT UNSIGNED PRIMARY KEY,
+        data LONGTEXT NOT NULL,
+        version BIGINT NOT NULL,
+        saved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES mm_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+)
+_schema_ready = False
+_schema_lock = threading.Lock()
+
+
+def connect():
+    return pymysql.connect(
+        **DB,
+        charset="utf8mb4",  # categories are full of emoji
+        autocommit=True,
+        connect_timeout=10,
+        read_timeout=30,
+        write_timeout=30,
+    )
+
+
+@contextmanager
+def cursor():
+    global _schema_ready
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            if not _schema_ready:
+                with _schema_lock:
+                    for statement in SCHEMA:
+                        cur.execute(statement)
+                    _schema_ready = True
+            yield cur
+    finally:
+        conn.close()
+
+
+# ---------- accounts ----------
+_failures = {}  # (ip, email) -> [timestamps]; per process, so run one gunicorn worker
+_failures_lock = threading.Lock()
+FAIL_LIMIT, FAIL_WINDOW = 8, 15 * 60
+DUMMY_HASH = generate_password_hash(secrets.token_hex(16))
+
+
+def recent_failures(key):
+    now = time.time()
+    with _failures_lock:
+        hits = [t for t in _failures.get(key, []) if now - t < FAIL_WINDOW]
+        if hits:
+            _failures[key] = hits
+        else:
+            _failures.pop(key, None)
+        return len(hits)
+
+
+def add_failure(key):
+    with _failures_lock:
+        _failures.setdefault(key, []).append(time.time())
+
+
+def hash_token(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def new_session(cur, user_id):
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    cur.execute("DELETE FROM mm_sessions WHERE expires_at < %s", (now,))
+    cur.execute(
+        "INSERT INTO mm_sessions (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+        (hash_token(token), user_id, now + SESSION_DAYS * 86400),
+    )
+    return token
+
+
+def require_user(cur, body):
+    token = body.get("token")
+    if isinstance(token, str) and token:
+        cur.execute(
+            "SELECT user_id FROM mm_sessions WHERE token_hash = %s AND expires_at > %s",
+            (hash_token(token), int(time.time())),
+        )
+        row = cur.fetchone()
+        if row:
+            return row[0]
+    raise ApiError(401, "Please log in again")
+
+
+def credentials(body):
+    email, password = body.get("email"), body.get("password")
+    if not isinstance(email, str) or not isinstance(password, str):
+        raise ApiError(400, "Email and password are required")
+    email = email.strip().lower()
+    if len(email) > 190 or not re.fullmatch(r"\S+@\S+\.\S+", email):
+        raise ApiError(400, "Enter a valid email address")
+    if not password or len(password) > 200:
+        raise ApiError(400, "Enter a password (200 characters at most)")
+    return email, password
+
+
+def do_register(body):
+    if not ALLOW_REGISTRATION:
+        raise ApiError(403, "New accounts are switched off on this server")
+    email, password = credentials(body)
+    if len(password) < 8:
+        raise ApiError(400, "Password must be at least 8 characters")
+    with cursor() as cur:
+        try:
+            cur.execute(
+                "INSERT INTO mm_users (email, password_hash) VALUES (%s, %s)",
+                (email, generate_password_hash(password)),
+            )
+        except pymysql.err.IntegrityError:
+            raise ApiError(400, "An account with this email already exists")
+        return {"token": new_session(cur, cur.lastrowid), "email": email}
+
+
+def do_login(body):
+    email, password = credentials(body)
+    key = (request.remote_addr, email)
+    if recent_failures(key) >= FAIL_LIMIT:
+        raise ApiError(429, "Too many attempts. Wait 15 minutes and try again.")
+    with cursor() as cur:
+        cur.execute("SELECT id, password_hash FROM mm_users WHERE email = %s", (email,))
+        row = cur.fetchone()
+        if not check_password_hash(row[1] if row else DUMMY_HASH, password) or not row:
+            add_failure(key)
+            raise ApiError(400, "Wrong email or password")
+        return {"token": new_session(cur, row[0]), "email": email}
+
+
+def do_logout(body):
+    token = body.get("token")
+    if isinstance(token, str) and token:
+        with cursor() as cur:
+            cur.execute("DELETE FROM mm_sessions WHERE token_hash = %s", (hash_token(token),))
+    return {"ok": True}
+
+
+# ---------- cloud save ----------
+def read_data(cur, user_id):
+    cur.execute("SELECT data, version FROM mm_data WHERE user_id = %s", (user_id,))
+    row = cur.fetchone()
+    return {"data": row[0], "updated_at": row[1]} if row else {"data": None, "updated_at": 0}
+
+
+def do_get(body):
+    with cursor() as cur:
+        return read_data(cur, require_user(cur, body))
+
+
+def do_put(body):
+    with cursor() as cur:
+        user_id = require_user(cur, body)
+        data, base = body.get("data"), body.get("base", 0)
+        try:
+            valid = isinstance(data, str) and isinstance(json.loads(data), dict)
+        except ValueError:
+            valid = False
+        if not valid or not isinstance(base, int):
+            raise ApiError(400, "Invalid data")
+
+        current = read_data(cur, user_id)
+        version = current["updated_at"] + 1
+        if current["data"] is None:
+            try:
+                cur.execute(
+                    "INSERT INTO mm_data (user_id, data, version) VALUES (%s, %s, %s)",
+                    (user_id, data, version),
+                )
+                return {"updated_at": version}
+            except pymysql.err.IntegrityError:  # another device saved first
+                pass
+        elif body.get("force"):
+            cur.execute(
+                "UPDATE mm_data SET data = %s, version = version + 1 WHERE user_id = %s",
+                (data, user_id),
+            )
+            return {"updated_at": read_data(cur, user_id)["updated_at"]}
+        elif cur.execute(
+            # the version test inside the UPDATE makes two simultaneous saves safe
+            "UPDATE mm_data SET data = %s, version = %s WHERE user_id = %s AND version = %s",
+            (data, version, user_id, base),
+        ):
+            return {"updated_at": version}
+        raise ApiError(409, "Your account has newer data", **read_data(cur, user_id))
+
+
+# ---------- Wise rate ----------
+WISE_URL = "https://wise.com/rates/live?source=AED&target=INR"
+RATE_TTL = 30 * 60
+_rate = {"value": None, "at": 0.0}
+
+
+def do_rate(body):
+    if _rate["value"] and time.time() - _rate["at"] < RATE_TTL:
+        return {"rate": _rate["value"]}
+    try:
+        req = urllib.request.Request(WISE_URL, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as res:
+            value = float(json.load(res)["value"])
+        if not 1 < value < 1000:
+            raise ValueError(f"implausible rate {value}")
+    except Exception as exc:  # the app falls back to the market rate
+        log.warning("Wise rate unavailable: %s", exc)
+        raise ApiError(502, "Wise rate is unavailable")
+    _rate.update(value=value, at=time.time())
+    return {"rate": value}
+
+
+ACTIONS = {
+    "register": do_register,
+    "login": do_login,
+    "logout": do_logout,
+    "get": do_get,
+    "put": do_put,
+    "rate": do_rate,
+}
+
+
+# ---------- routes ----------
+@app.post("/api")
+def api():
+    # requiring a JSON content type blocks cross-site form posts
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiError(400, "Invalid request")
+    action = ACTIONS.get(str(body.get("action")))
+    if not action:
+        raise ApiError(400, "Unknown action")
+    return jsonify(action(body))
+
+
+@app.get("/health")
+def health():
+    with cursor() as cur:
+        cur.execute("SELECT 1")
+    return jsonify(ok=True)
+
+
+@app.get("/config.js")
+def config_js():
+    # overrides the static config.js (offline mode) to switch accounts on
+    return Response("window.MM_API = '/api';\n", mimetype="application/javascript")
+
+
+@app.get("/")
+@app.get("/<path:name>")
+def static_files(name="index.html"):
+    if name not in PUBLIC_FILES:
+        abort(404)
+    return send_from_directory(ROOT, name)
+
+
+@app.after_request
+def headers(res):
+    res.headers["X-Content-Type-Options"] = "nosniff"
+    res.headers["X-Frame-Options"] = "DENY"
+    res.headers["Referrer-Policy"] = "same-origin"
+    res.headers["Cache-Control"] = "no-store" if request.path == "/api" else "no-cache"
+    return res
+
+
+@app.errorhandler(ApiError)
+def api_error(err):
+    return jsonify(err.body), err.status
+
+
+@app.errorhandler(Exception)
+def unexpected(err):
+    if isinstance(err, HTTPException):
+        message = "Your data is too large to save" if err.code == 413 else err.name
+        return jsonify(error=message), err.code
+    log.exception("Request failed")
+    if isinstance(err, pymysql.err.MySQLError):
+        return jsonify(error="The database is not reachable right now"), 503
+    return jsonify(error="Something went wrong"), 500
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=int(env("APP_PORT", "8765")))

@@ -1,0 +1,15 @@
+MONEY MANAGER - run on this computer (no install, no internet account needed)
+
+EASIEST: double-click  index.html   (opens in Chrome or Edge).
+
+OR use a local address (http://localhost:8080), if Python is installed:
+  double-click  start-local.bat   and keep its window open while you use the app.
+
+Notes
+- Your data is saved inside the browser you use. Always open the app the same way
+  (double-click OR localhost), because each way keeps its own separate data.
+- Do not clear browsing data for this site, or you will lose your entries.
+- Rate: the app tries to fetch today's AED to INR rate. If your network blocks it,
+  it asks you to type the rate (Wise page link included).
+- Back up: Settings > Backup > Export (works in Chrome/Edge on a computer).
+- Login and Wise rate need the Python server: see "Docker" in README.md.

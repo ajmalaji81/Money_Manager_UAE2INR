@@ -1,0 +1,17 @@
+# LIVE: https://moneymanager.ajmalaji.tech on a server that already runs Traefik on ports 80/443.
+# Traefik routes the domain to the app and gets the Let's Encrypt certificate.
+#   docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+# Do not add the "https" (Caddy) profile on such a server: the ports are already taken.
+services:
+  web:
+    environment:
+      TRUST_PROXY: "1"
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.moneymanager.rule=Host(`${DOMAIN:-moneymanager.ajmalaji.tech}`)
+      - traefik.http.routers.moneymanager.entrypoints=websecure
+      - traefik.http.routers.moneymanager.tls.certresolver=letsencrypt
+      - traefik.http.routers.moneymanager.middlewares=moneymanager-headers
+      - traefik.http.routers.moneymanager.service=moneymanager
+      - traefik.http.services.moneymanager.loadbalancer.server.port=8000
+      - traefik.http.middlewares.moneymanager-headers.headers.stsSeconds=31536000

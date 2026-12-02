@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2fb44a">
+<title>Money Manager AED ⇄ INR</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap">
+<link rel="stylesheet" href="styles.css">
+<script>try{var t=JSON.parse(localStorage.getItem('mm_theme')||'null');if(t){var r=document.documentElement;if(t.mode&&t.mode!=='auto')r.setAttribute('data-theme',t.mode);if(t.accent){r.style.setProperty('--accent',t.accent);r.style.setProperty('--on-accent',t.on||'#fff')}}}catch(e){}</script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo">₹</span><span>Money Manager</span></div>
+    <nav id="nav">
+      <button data-tab="tx" class="on"><i class="ic"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></i><span>Transactions</span></button>
+      <button data-tab="wallets"><i class="ic"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2"/><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M16 14h2"/></svg></i><span>Wallets</span></button>
+      <button data-tab="debts"><i class="ic"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></i><span>Loans &amp; Debts</span></button>
+      <button data-tab="cats"><i class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></i><span>Categories</span></button>
+      <button data-tab="reports"><i class="ic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg></i><span>Reports</span></button>
+      <button data-tab="settings"><i class="ic"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></i><span>Settings</span></button>
+    </nav>
+  </aside>
+
+  <main>
+    <header class="top">
+      <div class="rate" id="rateChip" title="Today's rate"></div>
+      <div class="tools">
+        <div class="sync" id="sync" title="Account"></div>
+        <button class="iconb" id="themeBtn" title="Change theme" aria-label="Change theme">🌓</button>
+        <div class="seg2" id="viewSwitch" data-cur="INR" role="group" aria-label="Show values in">
+          <i class="pill"></i><button data-cur="AED">AED</button><button data-cur="INR">INR</button>
+        </div>
+      </div>
+    </header>
+    <section id="view"></section>
+  </main>
+</div>
+
+<button class="fab" id="fab" aria-label="Add">＋</button>
+<div class="modal" id="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div class="modal m2" id="modal2" hidden><div class="sheet" id="sheet2"></div></div>
+<div class="toast" id="toast" hidden></div>
+<script src="config.js"></script>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
