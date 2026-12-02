@@ -68,6 +68,14 @@ in `.env`, and run `docker compose up -d`.
 
 Update later with `git pull && sh deploy.sh`.
 
+### Sharing the server with other apps
+
+Money Manager has its own folder, Compose project (`moneymanager`), containers, network and
+database, and is limited to 384 MB memory, half a CPU and 30 MB of logs.
+Traefik and the server hardware are still shared. Run `docker compose` commands only from
+`/docker/moneymanager`, never run `docker system prune` on this server, and never point `DB_*`
+at another app's database.
+
 ## Moving your existing data
 
 Offline/browser data is separate from the new address. In the old copy use
