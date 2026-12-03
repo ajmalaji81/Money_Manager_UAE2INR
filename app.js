@@ -304,7 +304,7 @@ function vTx() {
   const out = li.filter(x => x.flow < 0).reduce((a, x) => a + liv(x), 0), inn = li.filter(x => x.flow > 0).reduce((a, x) => a + liv(x), 0);
   const carry = S.carry !== false, open = carry ? openingBalance(ym) : 0, loanNet = li.filter(x => x.wallet).reduce((a, x) => a + x.flow * liv(x), 0);
   const note = carry ? `<div class="carry">↩ Brought forward <b class="cnt" data-k="to" data-v="${open}">${fmt(open)}</b></div>` : '';
-  let h = monthNav() + hero(carry ? 'Closing balance' : 'Balance this month', 'tb', open + inc - exp + loanNet, ['Income ↑', inc], ['Expense ↓', exp], note)
+  let h = dueBanner() + monthNav() + hero(carry ? 'Closing balance' : 'Balance this month', 'tb', open + inc - exp + loanNet, ['Income ↑', inc], ['Expense ↓', exp], note)
     + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not income or expense; included in the balance when a wallet is chosen)</div>` : '');
   const moves = S.transfers.filter(x => x.date.startsWith(ym)).map(x => ({ k: 'xfer', x, date: x.date, ts: x.ts || 0 }));
   const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li, ...moves].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
@@ -339,14 +339,15 @@ function vTx() {
   });
   return h + `<div class="card">${body}</div>`;
 }
-function walletBal(w) {
-  // balance in wallet's own currency
+function walletBal(w, upTo) {
+  // balance in wallet's own currency, optionally as it stood at the end of a date
   let b = +w.initial || 0;
-  S.tx.filter(t => t.wallet === w.id).forEach(t => b += (t.type === 'income' ? 1 : -1) * conv(t.amount, t.cur, w.cur, txRate(t)));
-  S.loans.filter(l => l.wallet === w.id).forEach(l => b += (l.kind === 'lent' ? -1 : 1) * conv(l.amount, l.cur, w.cur, l.rate));
-  S.pays.filter(p => p.wallet === w.id).forEach(p => { const l = S.loans.find(x => x.id === p.loanId); b += (l && l.kind === 'lent' ? 1 : -1) * conv(p.amount, p.cur, w.cur, p.rate); });
+  const by = x => !upTo || x.date <= upTo;
+  S.tx.filter(t => t.wallet === w.id && by(t)).forEach(t => b += (t.type === 'income' ? 1 : -1) * conv(t.amount, t.cur, w.cur, txRate(t)));
+  S.loans.filter(l => l.wallet === w.id && by(l)).forEach(l => b += (l.kind === 'lent' ? -1 : 1) * conv(l.amount, l.cur, w.cur, l.rate));
+  S.pays.filter(p => p.wallet === w.id && by(p)).forEach(p => { const l = S.loans.find(x => x.id === p.loanId); b += (l && l.kind === 'lent' ? 1 : -1) * conv(p.amount, p.cur, w.cur, p.rate); });
   // card bill payments move money between two wallets; they are neither income nor expense
-  S.transfers.forEach(x => { const v = conv(x.amount, x.cur, w.cur, x.rate); if (x.from === w.id) b -= v; if (x.to === w.id) b += v; });
+  S.transfers.filter(by).forEach(x => { const v = conv(x.amount, x.cur, w.cur, x.rate); if (x.from === w.id) b -= v; if (x.to === w.id) b += v; });
   return b;
 }
 /* ---------- credit cards ---------- */
@@ -362,6 +363,36 @@ function cardAfter(w, rec, oldTx) {
   const effect = t => (t.type === 'income' ? 1 : -1) * conv(t.amount, t.cur, w.cur, t.rate || live());
   let b = walletBal(w); if (oldTx && oldTx.wallet === w.id) b -= (oldTx.type === 'income' ? 1 : -1) * conv(oldTx.amount, oldTx.cur, w.cur, txRate(oldTx));
   return cardInfo(w, b + effect(rec));
+}
+/* ---------- card due date reminder ---------- */
+// the due date in a given month; day 31 means the last day of shorter months
+function dueOn(y, m, day) { const first = new Date(y, m - 1, 1), len = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate(); return `${first.getFullYear()}-${pad(first.getMonth() + 1)}-${pad(Math.min(day, len))}`; }
+function nextDue(day, now) { const [y, m] = now.split('-').map(Number), d = dueOn(y, m, day); return d >= now ? d : dueOn(y, m + 1, day); }
+function prevDue(day, now) { const [y, m] = now.split('-').map(Number), d = dueOn(y, m, day); return d < now ? d : dueOn(y, m - 1, day); }
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+function cardDue(w, now = today()) {
+  const day = +w.dueDay; if (!isCard(w) || !day) return null;
+  const next = nextDue(day, now), prev = prevDue(day, now), owed = cardInfo(w).owed;
+  const paidAfter = d => S.transfers.some(x => x.to === w.id && x.date > d && x.date <= now);
+  const info = { next, days: daysBetween(now, next), paid: paidAfter(prev), alert: null };
+  // missed: shown for a week, only if money was already owed on that date and no payment was recorded
+  if (daysBetween(prev, now) <= 7 && (w.dueSince || '') <= prev && w.doneFor !== prev && owed > 0.005
+      && cardInfo(w, walletBal(w, prev)).owed > 0.005 && !paidAfter(prevDue(day, prev))) info.alert = { late: true, date: prev, owed };
+  else if (owed > 0.005 && info.days <= (w.remindDays ?? 3) && !info.paid && w.doneFor !== next) info.alert = { late: false, date: next, owed };
+  return info;
+}
+const inDays = n => n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
+function dueBanner() {
+  return S.wallets.map(w => {
+    const d = cardDue(w), a = d && d.alert; if (!a) return '';
+    return `<div class="card due" style="border:2px solid var(--${a.late ? 'red' : 'amber'})"><h3 style="margin:0 0 4px">${a.late ? '⚠' : '⏰'} ${esc(w.name)}: ${a.late ? 'payment was due ' + fd(a.date) : 'payment due ' + inDays(d.days)}</h3>
+      <div class="hint" style="margin:0">Due date <b>${fd(a.date)}</b> · owed now <b>${fmt(a.owed, w.cur)}</b></div>
+      <div class="btns"><button class="btn" data-a="duedone" data-id="${w.id}" data-d="${a.date}">Done for this month</button><button class="btn p" data-a="paycard" data-id="${w.id}">Pay now</button></div></div>`;
+  }).join('');
+}
+function dueLine(w) {
+  const d = cardDue(w); if (!d) return '';
+  return `<small style="display:block;color:var(--mut)">📅 Next due ${fd(d.next)} · ${inDays(d.days)}${d.paid ? ' · payment recorded' : ''}</small>`;
 }
 function paySheetCard(cardId, id) {
   const old = S.transfers.find(x => x.id === id), card = S.wallets.find(w => w.id === (old ? old.to : cardId));
@@ -418,7 +449,7 @@ function vWallets() {
         <div class="m"><div>${esc(w.name)}</div><small>${w.cur} card</small></div>
         <div class="a"><b class="${c.owed > 0.005 ? 'exp' : ''}">Owed ${fmt(c.owed, w.cur)}</b><small>${c.over ? '⚠ Over limit by ' + fmt(-c.available, w.cur) : 'Available ' + fmt(c.available, w.cur)}</small></div></div>
         <div class="bar"><i style="width:${Math.min(100, c.used * 100)}%;background:var(--${c.color})"></i></div>
-        <small style="color:var(--mut)">${Math.round(c.used * 100)}% of ${fmt(c.limit, w.cur)} limit used${c.color === 'amber' ? ' · ⚠ close to the limit' : ''}</small>
+        <small style="color:var(--mut)">${Math.round(c.used * 100)}% of ${fmt(c.limit, w.cur)} limit used${c.color === 'amber' ? ' · ⚠ close to the limit' : ''}</small>${dueLine(w)}
         <button class="btn" style="margin-top:8px;width:100%" data-a="paycard" data-id="${w.id}">💳 Pay card bill</button></div>`;
       return;
     }
@@ -426,7 +457,7 @@ function vWallets() {
       <div class="m"><div>${esc(w.name)}</div><small>${w.cur} wallet</small></div>
       <div class="a"><b>${fmt(b, w.cur)}</b>${w.cur !== S.view ? `<small>≈ ${fmt(inView)}</small>` : ''}</div></div>`;
   });
-  return `<h2>Wallets</h2>${hero("Total balance · today's rate", 'wt', total)}<div class="card">${rows}</div>`;
+  return `<h2>Wallets</h2>${dueBanner()}${hero("Total balance · today's rate", 'wt', total)}<div class="card">${rows}</div>`;
 }
 const loanName = l => l.title || (l.kind === 'lent' ? 'Loan given' : 'Debt taken');
 const r2n = n => Math.round(n * 100) / 100;
@@ -966,7 +997,10 @@ function walletSheet(id) {
    <label>Currency</label><select id="w_c" ${id ? 'disabled' : ''}>${opts([['AED', 'AED'], ['INR', 'INR']], w.cur)}</select>
    <div id="w_normal" ${kind === 'card' ? 'hidden' : ''}><label>Starting balance</label><input id="w_i" type="number" step="any" value="${isCard(w) ? 0 : w.initial}"></div>
    <div id="w_card" ${kind === 'card' ? '' : 'hidden'}><label>Credit limit</label><input id="w_l" type="number" inputmode="decimal" step="any" value="${w.limit || ''}" placeholder="e.g. 10000">
-     <label>Starting amount owed (before the entries in this app)</label><input id="w_o" type="number" inputmode="decimal" step="any" value="${isCard(w) ? -w.initial || 0 : 0}"></div>
+     <label>Starting amount owed (before the entries in this app)</label><input id="w_o" type="number" inputmode="decimal" step="any" value="${isCard(w) ? -w.initial || 0 : 0}">
+     <label>Payment due day of the month (1–31, optional)</label><input id="w_dd" type="number" inputmode="numeric" min="1" max="31" step="1" value="${w.dueDay || ''}" placeholder="e.g. 5">
+     <label>Remind me this many days before</label><input id="w_rd" type="number" inputmode="numeric" min="0" max="25" step="1" value="${w.remindDays ?? 3}">
+     <div class="hint">The reminder appears inside Money Manager when you open it. It does not send a notification while the app is closed.</div></div>
    <div class="btns">${id && S.wallets.length > 1 ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
   $('#sheet').oninput = null;
   $('#sheet').onclick = e => {
@@ -983,7 +1017,11 @@ function walletSheet(id) {
       const rec = { id: id || uid(), name, cur: $('#w_c').value, initial: parseFloat($('#w_i').value) || 0, icon: wIc || undefined };
       if (kind === 'card') {
         const limit = parseFloat($('#w_l').value); if (!(limit > 0)) return toast('Enter the credit limit');
-        Object.assign(rec, { kind: 'card', limit, initial: -(parseFloat($('#w_o').value) || 0) });
+        const dd = $('#w_dd').value.trim(), dueDay = dd ? Number(dd) : null, rd = $('#w_rd').value.trim(), remindDays = rd ? Number(rd) : 3;
+        if (dd && !(Number.isInteger(dueDay) && dueDay >= 1 && dueDay <= 31)) return toast('Due day must be a number from 1 to 31');
+        if (!(Number.isInteger(remindDays) && remindDays >= 0 && remindDays <= 25)) return toast('Remind days must be from 0 to 25');
+        const same = w.dueDay === dueDay;
+        Object.assign(rec, { kind: 'card', limit, initial: -(parseFloat($('#w_o').value) || 0), dueDay, remindDays, dueSince: same ? w.dueSince : today(), doneFor: same ? w.doneFor : undefined });
       }
       S.wallets = id ? S.wallets.map(z => z.id === id ? rec : z) : [...S.wallets, rec];
     }
@@ -1212,6 +1250,7 @@ document.addEventListener('click', e => {
   else if (a === 'dfilter') { dFilter = el.dataset.f; render(); }
   else if (a === 'editw') walletSheet(id);
   else if (a === 'paycard') paySheetCard(id);
+  else if (a === 'duedone') { const w = S.wallets.find(x => x.id === id); if (w) { w.doneFor = el.dataset.d; save(); render(); toast('Reminder cleared for this month'); } }
   else if (a === 'xfer') paySheetCard(null, id);
   else if (a === 'refresh') fetchRate(true).then(ok => ok && toast('Live rate updated'));
   else if (a === 'setrate') {
@@ -1258,7 +1297,7 @@ applyTheme();
 if (window.MM_SEED && (S.live.date || '') < window.MM_SEED.date) { S.live = { rate: window.MM_SEED.rate, date: window.MM_SEED.date, manual: true, source: 'Wise (manual)', ts: Date.now() }; S.rates[window.MM_SEED.date] = window.MM_SEED.rate; saveLocal(); }
 render();
 fetchRate();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRate(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); fetchRate(); } }); // the date may have changed
 const fromMail = checkMailLink();
 if (cloudOn()) { if (AUTH.token) reconcile(); else if (!fromMail && navigator.onLine) authSheet('login'); }
 window.addEventListener('hashchange', checkMailLink);

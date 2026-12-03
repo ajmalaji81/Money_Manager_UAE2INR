@@ -112,6 +112,10 @@ owed and what is available, turns amber from 80% and red over the limit, and ask
 expense that goes over. **Pay card bill** moves money from a cash or bank wallet to the card; it is not
 counted as income or expense.
 
+**Due date reminder:** give a card a payment due day and how many days before to remind. A banner shows on
+Transactions and Wallets while money is owed, until a card payment is recorded or you press **Done for this
+month**. A missed date stays in red for a week. Reminders appear only when the app is opened.
+
 ## Moving your existing data
 
 Offline/browser data is separate from the new address. In the old copy use
