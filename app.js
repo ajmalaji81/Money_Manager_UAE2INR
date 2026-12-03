@@ -958,7 +958,7 @@ function authSheet(mode) {
     if (reg && password !== $('#a_p2').value) return toast('The two passwords do not match');
     const btn = sh.querySelector('[data-x=go]'); btn.disabled = true; btn.textContent = 'Please wait…';
     try { startSession(await api(reg ? 'register' : 'login', { email, password, token: undefined })); }
-    catch (e) { toast(e.message); btn.disabled = false; btn.textContent = reg ? 'Create account' : 'Log in'; }
+    catch (e) { if (e.data && e.data.full) return accessSheet(email); toast(e.message); btn.disabled = false; btn.textContent = reg ? 'Create account' : 'Log in'; }
   };
   sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'forgot') forgotSheet($('#a_e').value.trim()); else if (x === 'sw') authSheet(reg ? 'login' : 'register'); else if (x === 'skip') { try { localStorage.setItem('mm_skip', '1'); } catch (er) {} closeSheet(); } };
   sh.onkeydown = e => { if (e.key === 'Enter') go(); };
@@ -1000,10 +1000,41 @@ function resetSheet(resetToken) {
   sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'close') closeSheet(); else if (x === 'again') forgotSheet(''); };
   sh.onkeydown = e => { if (e.key === 'Enter') go(); };
 }
-// opens the form when the page was reached through an emailed link
-function checkResetLink() {
-  const m = location.hash.match(/^#reset=([\w-]+)$/); if (!m || !cloudOn()) return false;
-  history.replaceState(null, '', location.pathname + location.search); resetSheet(m[1]); return true;
+function accessSheet(email) {
+  sheet(`<h3>All account places are taken</h3><div class="hint" style="margin:0 0 6px">You can ask the owner to give you access.</div>
+    <label>Your email</label><input id="rq_e" type="email" autocapitalize="none" value="${esc(email || '')}">
+    <label>Message (optional)</label><input id="rq_n" maxlength="300" placeholder="Who you are">
+    <div class="btns"><button class="btn p" data-x="go">Request access</button></div><div class="btns"><button class="btn" data-x="back">Back to log in</button></div>`);
+  const sh = $('#sheet'); sh.oninput = null;
+  const go = async () => {
+    const address = $('#rq_e').value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(address)) return toast('Enter a valid email address');
+    const btn = sh.querySelector('[data-x=go]'); btn.disabled = true; btn.textContent = 'Please wait…';
+    try {
+      await api('request_access', { email: address, note: $('#rq_n').value, token: undefined });
+      sheet(`<h3>Request received</h3><div class="hint" style="margin:0">If the owner approves, you can create your account with <b>${esc(address)}</b>.</div><div class="btns"><button class="btn p" data-x="back">Back to log in</button></div>`);
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Request access'; }
+  };
+  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'back') authSheet('login'); };
+  sh.onkeydown = e => { if (e.key === 'Enter' && $('#rq_e')) go(); };
+}
+// owner's screen, reached from the emailed request
+async function approveSheet(approveToken) {
+  let who;
+  try { who = await api('approve', { approve_token: approveToken, preview: true, token: undefined }); } catch (e) { return toast(e.message); }
+  sheet(`<h3>Account request</h3><div class="hint" style="margin:0">Give access to <b>${esc(who.email)}</b>?${who.note ? '<br>Message: ' + esc(who.note) : ''}</div>
+    <div class="btns"><button class="btn" data-x="close">Not now</button><button class="btn p" data-x="go">Approve</button></div>`);
+  const sh = $('#sheet'); sh.oninput = null;
+  sh.onclick = async e => {
+    const x = e.target.dataset.x; if (x === 'close') return closeSheet(); if (x !== 'go') return;
+    e.target.disabled = true;
+    try { await api('approve', { approve_token: approveToken, token: undefined }); closeSheet(); toast('Approved ' + who.email); } catch (er) { toast(er.message); e.target.disabled = false; }
+  };
+}
+// opens the right screen when the page was reached through an emailed link
+function checkMailLink() {
+  const m = location.hash.match(/^#(reset|approve)=([\w-]+)$/); if (!m || !cloudOn()) return false;
+  history.replaceState(null, '', location.pathname + location.search); (m[1] === 'reset' ? resetSheet : approveSheet)(m[2]); return true;
 }
 
 /* ---------- events ---------- */
@@ -1102,9 +1133,9 @@ if (window.MM_SEED && (S.live.date || '') < window.MM_SEED.date) { S.live = { ra
 render();
 fetchRate();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRate(); });
-const resetting = checkResetLink();
-if (cloudOn()) { if (AUTH.token) reconcile(); else if (!resetting) { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip && navigator.onLine) authSheet('login'); } }
-window.addEventListener('hashchange', checkResetLink);
+const fromMail = checkMailLink();
+if (cloudOn()) { if (AUTH.token) reconcile(); else if (!fromMail) { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip && navigator.onLine) authSheet('login'); } }
+window.addEventListener('hashchange', checkMailLink);
 // when the connection returns, send what was saved while offline and refresh the rate
 window.addEventListener('online', () => { if (cloudOn() && AUTH.token) reconcile(); fetchRate(); });
 window.addEventListener('offline', () => { if (AUTH.token) setSync('off'); });

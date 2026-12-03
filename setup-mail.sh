@@ -12,10 +12,11 @@ printf 'Mailbox password (nothing is shown while you type): '
 stty -echo 2>/dev/null || true; read -r pass; stty echo 2>/dev/null || true; echo
 case "$pass" in *"'"*) echo "A password containing ' is not supported. Change it and try again."; exit 1;; esac
 [ -n "$user" ] && [ -n "$pass" ] || { echo "Address and password are required."; exit 1; }
+printf 'Send account requests to [%s]: ' "$user"; read -r admin; admin=${admin:-$user}
 security=ssl; [ "$port" = 587 ] && security=starttls
 
 umask 077
-{ grep -Ev '^(SMTP_|MAIL_FROM=)' .env; printf "SMTP_HOST=%s\nSMTP_PORT=%s\nSMTP_SECURITY=%s\nSMTP_USER=%s\nSMTP_PASSWORD='%s'\nMAIL_FROM=%s\n" "$host" "$port" "$security" "$user" "$pass" "$user"; } > .env.new
+{ grep -Ev '^(SMTP_|MAIL_FROM=|ADMIN_EMAIL=)' .env; printf "SMTP_HOST=%s\nSMTP_PORT=%s\nSMTP_SECURITY=%s\nSMTP_USER=%s\nSMTP_PASSWORD='%s'\nMAIL_FROM=%s\nADMIN_EMAIL=%s\n" "$host" "$port" "$security" "$user" "$pass" "$user" "$admin"; } > .env.new
 mv .env.new .env
 docker compose up -d --wait web
 

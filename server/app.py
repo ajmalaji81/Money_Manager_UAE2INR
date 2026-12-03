@@ -1,7 +1,7 @@
 """Money Manager (AED <-> INR) - Python web app.
 
 Serves the existing frontend and the single JSON endpoint that app.js calls:
-POST /api  {action: register|login|logout|forgot|reset|get|put|rate, token, ...}
+POST /api  {action: register|login|logout|forgot|reset|request_access|approve|get|put|rate, token, ...}
 Data is stored in MySQL / MariaDB (local container or Hostinger).
 """
 import hashlib
@@ -12,6 +12,7 @@ import re
 import secrets
 import smtplib
 import ssl
+import sys
 import threading
 import time
 import urllib.request
@@ -60,6 +61,12 @@ SMTP_PASSWORD = env("SMTP_PASSWORD")
 MAIL_FROM = env("MAIL_FROM") or SMTP_USER
 RESET_MINUTES = 60
 
+# account maximum: after this many, new people ask the owner for access
+MAX_ACCOUNTS = int(env("MAX_ACCOUNTS", "20"))
+ADMIN_EMAIL = env("ADMIN_EMAIL") or MAIL_FROM
+APPROVE_DAYS = 7
+MAX_PENDING = 100
+
 # Only these files are ever served. Never serve the project root: it holds .env.
 PUBLIC_FILES = {"index.html", "app.js", "icons.js", "styles.css", "manifest.webmanifest", "sw.js", "icons/icon.svg"}
 
@@ -102,6 +109,14 @@ SCHEMA = (
         user_id INT UNSIGNED NOT NULL,
         expires_at BIGINT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES mm_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS mm_access_requests (
+        email VARCHAR(190) PRIMARY KEY,
+        note VARCHAR(300) NOT NULL DEFAULT '',
+        token_hash CHAR(64) NULL,
+        expires_at BIGINT NULL,
+        approved TINYINT NOT NULL DEFAULT 0,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
 )
 _schema_ready = False
@@ -228,13 +243,31 @@ def credentials(body):
     return clean_email(body.get("email")), check_password(body.get("password"))
 
 
+_register_lock = threading.Lock()  # one worker, so this stops parallel sign-ups passing the maximum
+
+
+def is_full(cur):
+    cur.execute("SELECT COUNT(*) FROM mm_users")
+    return cur.fetchone()[0] >= MAX_ACCOUNTS
+
+
+def may_register(cur, email):
+    cur.execute("SELECT 1 FROM mm_users WHERE email = %s", (email,))
+    if cur.fetchone() or not is_full(cur):  # an existing email gets the "already exists" answer
+        return True
+    cur.execute("SELECT 1 FROM mm_access_requests WHERE email = %s AND approved = 1", (email,))
+    return bool(cur.fetchone())
+
+
 def do_register(body):
     if not ALLOW_REGISTRATION:
         raise ApiError(403, "New accounts are switched off on this server")
     email, password = credentials(body)
     check_new_password(password)
-    take_signup_slot(request.remote_addr)
-    with cursor() as cur:
+    with _register_lock, cursor() as cur:
+        if not may_register(cur, email):
+            raise ApiError(403, "All account places are taken. You can request access.", full=True)
+        take_signup_slot(request.remote_addr)
         try:
             cur.execute(
                 "INSERT INTO mm_users (email, password_hash) VALUES (%s, %s)",
@@ -242,7 +275,9 @@ def do_register(body):
             )
         except pymysql.err.IntegrityError:
             raise ApiError(400, "An account with this email already exists")
-        return {"token": new_session(cur, cur.lastrowid), "email": email}
+        user_id = cur.lastrowid
+        cur.execute("DELETE FROM mm_access_requests WHERE email = %s", (email,))
+        return {"token": new_session(cur, user_id), "email": email}
 
 
 def do_login(body):
@@ -350,6 +385,123 @@ def do_reset(body):
         return {"token": new_session(cur, user_id), "email": email}
 
 
+# ---------- access requests (when all account places are taken) ----------
+def mail_ready():
+    return bool(SMTP_HOST and MAIL_FROM and APP_URL)
+
+
+def send_request_to_owner(email):
+    token = secrets.token_urlsafe(32)
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT note FROM mm_access_requests WHERE email = %s AND approved = 0", (email,))
+            row = cur.fetchone()
+            if not row:
+                return
+            cur.execute(
+                "UPDATE mm_access_requests SET token_hash = %s, expires_at = %s WHERE email = %s",
+                (hash_token(token), int(time.time()) + APPROVE_DAYS * 86400, email),
+            )
+        try:
+            send_mail(
+                ADMIN_EMAIL,
+                "Money Manager: account request",
+                f"All {MAX_ACCOUNTS} account places are taken, and someone asks for access.\n\n"
+                f"Email: {email}\nNote: {row[0] or '-'}\n\n"
+                f"To review it, open this link within {APPROVE_DAYS} days:\n{APP_URL}/#approve={token}\n\n"
+                "Nothing happens unless you press Approve. To refuse, ignore this email.\n",
+            )
+        except Exception:
+            with cursor() as cur:  # forget the token, so asking again sends a new email
+                cur.execute("UPDATE mm_access_requests SET token_hash = NULL WHERE email = %s", (email,))
+            raise
+    except Exception:
+        log.exception("Could not email an access request")
+
+
+def send_approval(email):
+    try:
+        send_mail(
+            email,
+            "Money Manager: your request was approved",
+            f"You can now create your account with this email address:\n{APP_URL}\n",
+        )
+    except Exception:
+        log.exception("Could not send an approval email")
+
+
+def do_request_access(body):
+    email = clean_email(body.get("email"))
+    note = " ".join(str(body.get("note") or "").split())[:300]
+    for key, limit in ((("request-ip", request.remote_addr), 5), (("request", email), 2)):
+        if recent_failures(key) >= limit:
+            raise ApiError(429, "Too many requests. Wait 15 minutes and try again.")
+        add_failure(key)
+    send = False
+    with cursor() as cur:
+        cur.execute("SELECT 1 FROM mm_users WHERE email = %s", (email,))
+        if not cur.fetchone():  # same reply either way, so accounts cannot be probed
+            cur.execute("SELECT approved, token_hash, expires_at FROM mm_access_requests WHERE email = %s", (email,))
+            row = cur.fetchone()
+            if not row:
+                cur.execute("SELECT COUNT(*) FROM mm_access_requests WHERE approved = 0")
+                if cur.fetchone()[0] < MAX_PENDING:
+                    cur.execute("INSERT IGNORE INTO mm_access_requests (email, note) VALUES (%s, %s)", (email, note))
+                    send = True
+            else:  # ask again only if the owner never got a link that still works
+                send = not row[0] and (not row[1] or row[2] < time.time())
+    if send and mail_ready() and ADMIN_EMAIL:
+        threading.Thread(target=send_request_to_owner, args=(email,), daemon=True).start()
+    return {"ok": True}
+
+
+def do_approve(body):
+    token = body.get("approve_token")
+    invalid = ApiError(400, "This approval link is invalid, used or expired.")
+    if not isinstance(token, str) or not token:
+        raise invalid
+    with cursor() as cur:
+        cur.execute(
+            "SELECT email, note FROM mm_access_requests WHERE token_hash = %s AND expires_at > %s",
+            (hash_token(token), int(time.time())),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise invalid
+        if body.get("preview"):
+            return {"email": row[0], "note": row[1]}
+        if not cur.execute(
+            "UPDATE mm_access_requests SET approved = 1, token_hash = NULL WHERE token_hash = %s", (hash_token(token),)
+        ):
+            raise invalid
+    if mail_ready():
+        threading.Thread(target=send_approval, args=(row[0],), daemon=True).start()
+    return {"email": row[0]}
+
+
+def command(args):
+    """On the server:  python server/app.py requests   |   python server/app.py approve someone@example.com"""
+    with cursor() as cur:
+        if args == ["requests"]:
+            cur.execute("SELECT COUNT(*) FROM mm_users")
+            print(f"Accounts: {cur.fetchone()[0]} of {MAX_ACCOUNTS}")
+            cur.execute("SELECT email, note, approved, created_at FROM mm_access_requests ORDER BY created_at")
+            for email, note, approved, created in cur.fetchall():
+                print(f"{created}  {'approved' if approved else 'waiting '}  {email}  {note}")
+        elif len(args) == 2 and args[0] == "approve":
+            email = args[1].strip().lower()
+            cur.execute(
+                "INSERT INTO mm_access_requests (email, approved) VALUES (%s, 1) "
+                "ON DUPLICATE KEY UPDATE approved = 1, token_hash = NULL",
+                (email,),
+            )
+            if mail_ready():
+                send_approval(email)
+            print(f"Approved {email}. They can now create an account.")
+        else:
+            print(command.__doc__)
+
+
 # ---------- cloud save ----------
 def read_data(cur, user_id):
     cur.execute("SELECT data, version FROM mm_data WHERE user_id = %s", (user_id,))
@@ -427,6 +579,8 @@ ACTIONS = {
     "logout": do_logout,
     "forgot": do_forgot,
     "reset": do_reset,
+    "request_access": do_request_access,
+    "approve": do_approve,
     "get": do_get,
     "put": do_put,
     "rate": do_rate,
@@ -493,4 +647,7 @@ def unexpected(err):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        command(sys.argv[1:])
+        sys.exit()
     app.run(host="127.0.0.1", port=int(env("APP_PORT", "8765")))

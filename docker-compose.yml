@@ -13,6 +13,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-1}
       REGISTER_LIMIT: ${REGISTER_LIMIT:-5}
+      MAX_ACCOUNTS: ${MAX_ACCOUNTS:-20}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       TRUST_PROXY: ${TRUST_PROXY:-0}
       # password-reset email
       APP_URL: ${APP_URL:-http://localhost:8765}

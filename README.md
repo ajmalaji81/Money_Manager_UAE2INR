@@ -97,6 +97,11 @@ at another app's database.
   reset need internet. Offline entries use the last known rate.
 - **Sign-up limit.** One network address can create 5 accounts per hour (`REGISTER_LIMIT` in `.env`).
   Restarting the app resets the count.
+- **Account maximum.** 20 accounts (`MAX_ACCOUNTS` in `.env`). After that, sign-up offers
+  **Request access**. The request is saved and emailed to `ADMIN_EMAIL` (asked by `setup-mail.sh`);
+  open the link and press Approve. Without email, on the server:
+  `docker compose exec web python server/app.py requests` and
+  `docker compose exec web python server/app.py approve someone@example.com`.
 - **Forgot password.** Needs a mailbox (hPanel → Emails). On the server run `sh setup-mail.sh`; it asks
   for the mailbox password, stores it only in `.env`, and sends a test email. Links work once, for 1 hour.
 
