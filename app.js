@@ -52,6 +52,8 @@ let S = loadStore();
 const saveAuth = () => { try { localStorage.setItem('mm_auth', JSON.stringify(AUTH)); } catch (e) {} };
 let syncState = 'ok', syncTimer = null, syncBusy = false, syncAgain = false, booting = true;
 const cloudOn = () => window.MM_API !== '';
+// on the web version nothing is shown until someone is logged in
+const locked = () => cloudOn() && !AUTH.token;
 async function api(action, body = {}) {
   let r, j;
   try { r = await fetch(window.MM_API || 'api/index.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, token: AUTH.token, ...body }) }); j = await r.json(); }
@@ -141,7 +143,7 @@ async function fetchRate(force) {
 
 let rateAsked = false;
 function rateSheet() {
-  if (rateAsked || !$('#modal').hidden) return; rateAsked = true;
+  if (locked() || rateAsked || !$('#modal').hidden) return; rateAsked = true;
   sheet(`<h3>Set today's AED → INR rate</h3><div class="hint" style="margin:0">This version cannot look the rate up by itself. Open Wise, read the rate, and type it here. It takes a few seconds and applies to today only; old expenses never change.</div>
     <a class="btn" style="display:block;text-align:center;text-decoration:none;margin-top:12px" href="https://wise.com/in/currency-converter/aed-to-inr-rate" target="_blank" rel="noopener">Open the Wise rate page ↗</a>
     <label>1 AED = ? INR</label><input id="rs_v" type="number" step="any" inputmode="decimal" value="${live()}">
@@ -456,7 +458,7 @@ function vSettings() {
     <div class="hint">Auto follows your phone's light or dark setting. The accent colour changes buttons, highlights and cards everywhere.</div></div>`;
   const bal = `<div class="card"><h3>Monthly balance</h3><div class="seg"><button class="${S.carry !== false ? 'on a' : ''}" data-a="carry" data-v="1">Carry forward</button><button class="${S.carry === false ? 'on a' : ''}" data-a="carry" data-v="0">Start each month at 0</button></div>
     <div class="hint">Carry forward: each month opens with the balance left from all earlier months (wallet starting balances, income, expenses, and loans with a wallet). The closing balance of one month is the opening balance of the next.</div></div>`;
-  return `<h2>Settings</h2>${look}${bal}${acct}
+  return `<h2>Settings</h2>${look}${bal}${acct}${vGuest()}
   <div class="card"><h3>Today's AED → INR rate</h3>
     <div class="two"><input id="s_rate" type="number" step="any" value="${live()}"><button class="btn p" data-a="setrate">Save manual rate</button></div>
     <div class="btns"><button class="btn" data-a="refresh">↻ Fetch live rate now</button></div>
@@ -472,10 +474,26 @@ function vSettings() {
   <div class="hint">Reset erases this device and, if you are logged in, your saved account copy too.</div></div>`;
 }
 
+function vLocked() {
+  return `<div class="card empty">${ILLU}<h3>You are logged out</h3><div class="hint" style="margin:0 0 12px">Log in to see your money data.${navigator.onLine ? '' : ' Logging in needs an internet connection.'}</div>
+    <div class="btns"><button class="btn p" data-a="login">Log in</button><button class="btn" data-a="register">Create account</button></div></div>`;
+}
+// entries made on this device without an account (or left over from an older version)
+function guestData() {
+  try { const g = JSON.parse(localStorage.getItem(KEY) || 'null'); return g && ((g.tx || []).length || (g.loans || []).length) ? g : null; } catch (e) { return null; }
+}
+function vGuest() {
+  const g = cloudOn() && AUTH.token && guestData(); if (!g) return '';
+  return `<div class="card"><h3>Entries saved without an account</h3><div class="hint" style="margin:0 0 8px">This device also holds ${(g.tx || []).length} transactions and ${(g.loans || []).length} loans/debts that are not part of your account. Export saves them to a file. Importing that file <b>replaces</b> your account data.</div>
+    <div class="btns"><button class="btn" data-a="guestexport">⬇ Export them</button><button class="btn d" data-a="guestdelete">Delete from this device</button></div></div>`;
+}
+
 let enterNext = true;
 function render() {
   renderTop();
   const v = $('#view');
+  document.body.classList.toggle('locked', locked());
+  if (locked()) { v.innerHTML = vLocked(); v.classList.remove('enter'); return; }
   v.innerHTML = { tx: vTx, wallets: vWallets, debts: vDebts, cats: vCats, reports: vReports, settings: vSettings }[tab]();
   v.classList.toggle('enter', enterNext);
   if (enterNext) { [...v.children].forEach((c, i) => c.style.setProperty('--n', i)); v.querySelectorAll('.row').forEach((r, i) => r.style.setProperty('--i', Math.min(i, 14))); enterNext = false; }
@@ -948,7 +966,7 @@ function authSheet(mode) {
     <label>Password${reg ? ' (at least 8 characters)' : ''}</label><input id="a_p" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}">
     ${reg ? '<label>Repeat password</label><input id="a_p2" type="password" autocomplete="new-password">' : ''}
     <div class="btns"><button class="btn p" data-x="go">${reg ? 'Create account' : 'Log in'}</button></div>
-    <div class="btns"><button class="btn" data-x="sw">${reg ? 'I already have an account' : 'New here? Create account'}</button><button class="btn" data-x="skip">Not now</button></div>
+    <div class="btns"><button class="btn" data-x="sw">${reg ? 'I already have an account' : 'New here? Create account'}</button><button class="btn" data-x="skip">Close</button></div>
     ${reg ? '' : '<div class="btns"><button class="btn" data-x="forgot">Forgot password?</button></div>'}`);
   const sh = $('#sheet'); sh.oninput = null;
   const go = async () => {
@@ -960,7 +978,7 @@ function authSheet(mode) {
     try { startSession(await api(reg ? 'register' : 'login', { email, password, token: undefined })); }
     catch (e) { if (e.data && e.data.full) return accessSheet(email); toast(e.message); btn.disabled = false; btn.textContent = reg ? 'Create account' : 'Log in'; }
   };
-  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'forgot') forgotSheet($('#a_e').value.trim()); else if (x === 'sw') authSheet(reg ? 'login' : 'register'); else if (x === 'skip') { try { localStorage.setItem('mm_skip', '1'); } catch (er) {} closeSheet(); } };
+  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'forgot') forgotSheet($('#a_e').value.trim()); else if (x === 'sw') authSheet(reg ? 'login' : 'register'); else if (x === 'skip') closeSheet(); };
   sh.onkeydown = e => { if (e.key === 'Enter') go(); };
 }
 
@@ -1078,7 +1096,15 @@ document.addEventListener('click', e => {
   else if (a === 'login') authSheet('login');
   else if (a === 'register') authSheet('register');
   else if (a === 'syncnow') pushNow();
-  else if (a === 'logout') { api('logout').catch(() => {}); dropSession(); toast('Logged out. Your account data is hidden until you log in again.'); }
+  else if (a === 'logout') {
+    if (!navigator.onLine && !el.dataset.armed) { ask(el); return toast('You are offline: logging in again needs internet.'); }
+    api('logout').catch(() => {}); dropSession(); toast('Logged out.');
+  }
+  else if (a === 'guestexport') {
+    const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([JSON.stringify(guestData(), null, 2)], { type: 'application/json' }));
+    l.download = `money-manager-device-${today()}.json`; l.click();
+  }
+  else if (a === 'guestdelete') { if (!ask(el)) return; try { localStorage.removeItem(KEY); } catch (er) {} render(); toast('Deleted from this device'); }
   else if (a === 'logoutwipe') { if (!ask(el)) return; api('logout').catch(() => {}); eraseAccountHere(); toast('Logged out and erased from this device'); }
   else if (a === 'person') openPerson(id);
   else if (a === 'ploan') openPerson(el.dataset.pid);
@@ -1134,9 +1160,9 @@ render();
 fetchRate();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRate(); });
 const fromMail = checkMailLink();
-if (cloudOn()) { if (AUTH.token) reconcile(); else if (!fromMail) { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip && navigator.onLine) authSheet('login'); } }
+if (cloudOn()) { if (AUTH.token) reconcile(); else if (!fromMail && navigator.onLine) authSheet('login'); }
 window.addEventListener('hashchange', checkMailLink);
 // when the connection returns, send what was saved while offline and refresh the rate
 window.addEventListener('online', () => { if (cloudOn() && AUTH.token) reconcile(); fetchRate(); });
-window.addEventListener('offline', () => { if (AUTH.token) setSync('off'); });
+window.addEventListener('offline', () => { if (AUTH.token) setSync('off'); else render(); });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

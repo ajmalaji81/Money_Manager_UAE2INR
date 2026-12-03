@@ -90,8 +90,8 @@ at another app's database.
 ## Accounts, offline use and forgotten passwords
 
 - **Separate data per email.** On the server every account has its own record, and in the browser each
-  account has its own copy. Logging out hides that account's data. Entries made without logging in stay
-  in a separate guest copy and are not uploaded to any account; use Export / Import to move them.
+  account has its own copy. When logged out the web app shows only the login screen. Entries made earlier
+  without an account stay on the device; after logging in, Settings offers to export or delete them.
 - **Offline.** Open the site once while online. After that it loads without a connection, entries are
   saved on the device and sent when the connection returns. Logging in, registering and password
   reset need internet. Offline entries use the last known rate.
