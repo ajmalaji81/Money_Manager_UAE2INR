@@ -112,6 +112,13 @@ owed and what is available, turns amber from 80% and red over the limit, and ask
 expense that goes over. **Pay card bill** moves money from a cash or bank wallet to the card; it is not
 counted as income or expense.
 
+**Separate balances:** card spending counts as expense but does not reduce the wallets closing balance.
+The wallet balance drops when you pay the bill. Transactions and Wallets show the credit card balance on its own.
+
+**Bill generation day:** the bill includes entries dated up to and on that day. The card shows the bill amount,
+what is left to pay by the due day, and the unbilled spending for the next bill. With a bill day set, the
+reminder shows what is left on the bill.
+
 **Due date reminder:** give a card a payment due day and how many days before to remind. A banner shows on
 Transactions and Wallets while money is owed, until a card payment is recorded or you press **Done for this
 month**. A missed date stays in red for a week. Reminders appear only when the app is opened.

@@ -206,3 +206,5 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 4px color-m
 /* logged out: only the login card */
 body.locked #nav, body.locked #fab, body.locked #viewSwitch { display: none !important; }
 @media(max-width:700px){ body.locked .side { display: none; } }
+.cardsum .srow, .billbox .srow { display: flex; justify-content: space-between; gap: 10px; }
+.billbox { margin-top: 6px; }
