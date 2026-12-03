@@ -158,6 +158,23 @@ def add_failure(key):
         _failures.setdefault(key, []).append(time.time())
 
 
+# sign-up stays open, but one visitor can only create a few accounts per hour
+REGISTER_LIMIT, REGISTER_WINDOW = int(env("REGISTER_LIMIT", "5")), 60 * 60
+_signups = {}  # ip -> [timestamps]
+
+
+def take_signup_slot(ip):
+    now = time.time()
+    with _failures_lock:  # checking and counting together stops parallel requests slipping through
+        for key in list(_signups):
+            _signups[key] = [t for t in _signups[key] if now - t < REGISTER_WINDOW]
+            if not _signups[key]:
+                del _signups[key]
+        if len(_signups.get(ip, [])) >= REGISTER_LIMIT:
+            raise ApiError(429, "Too many new accounts from your network. Try again in an hour.")
+        _signups.setdefault(ip, []).append(now)
+
+
 def hash_token(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -216,6 +233,7 @@ def do_register(body):
         raise ApiError(403, "New accounts are switched off on this server")
     email, password = credentials(body)
     check_new_password(password)
+    take_signup_slot(request.remote_addr)
     with cursor() as cur:
         try:
             cur.execute(

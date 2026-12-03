@@ -12,6 +12,7 @@ services:
       DB_USER: ${DB_USER:-money}
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-1}
+      REGISTER_LIMIT: ${REGISTER_LIMIT:-5}
       TRUST_PROXY: ${TRUST_PROXY:-0}
       # password-reset email
       APP_URL: ${APP_URL:-http://localhost:8765}

@@ -95,6 +95,8 @@ at another app's database.
 - **Offline.** Open the site once while online. After that it loads without a connection, entries are
   saved on the device and sent when the connection returns. Logging in, registering and password
   reset need internet. Offline entries use the last known rate.
+- **Sign-up limit.** One network address can create 5 accounts per hour (`REGISTER_LIMIT` in `.env`).
+  Restarting the app resets the count.
 - **Forgot password.** Needs a mailbox (hPanel → Emails). On the server run `sh setup-mail.sh`; it asks
   for the mailbox password, stores it only in `.env`, and sends a test email. Links work once, for 1 hour.
 
