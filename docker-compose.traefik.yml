@@ -17,6 +17,7 @@ services:
         max-file: "3"
     environment:
       TRUST_PROXY: "1"
+      APP_URL: https://${DOMAIN:-moneymanager.ajmalaji.tech}
     labels:
       - traefik.enable=true
       - traefik.http.routers.moneymanager.rule=Host(`${DOMAIN:-moneymanager.ajmalaji.tech}`)

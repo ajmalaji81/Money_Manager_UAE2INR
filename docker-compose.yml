@@ -13,6 +13,14 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-1}
       TRUST_PROXY: ${TRUST_PROXY:-0}
+      # password-reset email
+      APP_URL: ${APP_URL:-http://localhost:8765}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURITY: ${SMTP_SECURITY:-ssl}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8765}:8000"
     depends_on:

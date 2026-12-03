@@ -37,10 +37,18 @@ const defaults = () => ({
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
   tx: [], cats: [], myIcons: [], people: [], loans: [], pays: [], ledger: [], skipped: [], debts: []
 });
-let S;
-try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = defaults(); }
 /* ---------- account + cloud save ---------- */
 let AUTH = (() => { try { return JSON.parse(localStorage.getItem('mm_auth') || 'null') || {}; } catch (e) { return {}; } })();
+// every account has its own copy in this browser; the bare key holds data entered without logging in
+const storeKey = () => AUTH.email ? KEY + ':' + AUTH.email : KEY;
+const loadStore = () => { try { return Object.assign(defaults(), JSON.parse(localStorage.getItem(storeKey()) || '{}')); } catch (e) { return defaults(); } };
+// older versions kept a logged-in user's data under the bare key: move it to that account once
+try {
+  if (AUTH.email && localStorage.getItem(storeKey()) === null && localStorage.getItem(KEY) !== null) {
+    localStorage.setItem(storeKey(), localStorage.getItem(KEY)); localStorage.removeItem(KEY);
+  }
+} catch (e) {}
+let S = loadStore();
 const saveAuth = () => { try { localStorage.setItem('mm_auth', JSON.stringify(AUTH)); } catch (e) {} };
 let syncState = 'ok', syncTimer = null, syncBusy = false, syncAgain = false, booting = true;
 const cloudOn = () => window.MM_API !== '';
@@ -62,10 +70,11 @@ function scheduleSync() {
   AUTH.dirty = true; saveAuth(); setSync('wait');
   clearTimeout(syncTimer); syncTimer = setTimeout(() => pushNow(), 1500);
 }
-const saveLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+const saveLocal = () => { try { localStorage.setItem(storeKey(), JSON.stringify(S)); } catch (e) {} };
 const save = () => { saveLocal(); scheduleSync(); };
 // migrate old single-entry debts into the person ledger
-if (S.debts && S.debts.length) {
+function migrateDebts() {
+  if (!(S.debts && S.debts.length)) return;
   S.debts.forEach(d => {
     let p = S.people.find(x => x.name.toLowerCase() === d.person.toLowerCase());
     if (!p) { p = { id: uid(), name: d.person, phone: '' }; S.people.push(p); }
@@ -75,6 +84,7 @@ if (S.debts && S.debts.length) {
   });
   S.debts = []; save();
 }
+migrateDebts();
 let tab = 'tx', ym = today().slice(0, 7);
 
 /* ---------- money maths ---------- */
@@ -108,6 +118,8 @@ async function fetchRateForDate(date) {
 /* ---------- live rate ---------- */
 async function fetchRate(force) {
   if (S.live.manual && S.live.date === today() && !force) { S.rates[today()] = S.live.rate; saveLocal(); return; }
+  // offline: keep using the last known rate without asking
+  if (!navigator.onLine) { if (force) toast('You are offline. Using the last known rate.'); render(); return false; }
   const fresh = S.live.date === today() && S.live.ts && Date.now() - S.live.ts < 30 * 60 * 1000;
   if (!force && fresh && !S.live.manual) return;
   const done = (r, source) => { S.live = { rate: +Number(r).toFixed(4), date: today(), manual: false, source, ts: Date.now() }; S.rates[today()] = S.live.rate; saveLocal(); render(); return true; };
@@ -471,7 +483,7 @@ function render() {
 }
 
 /* ---------- sheets (forms) ---------- */
-function sheet(html) { $('#sheet').innerHTML = html; $('#modal').hidden = false; }
+function sheet(html) { const el = $('#sheet'); el.onkeydown = null; el.innerHTML = html; $('#modal').hidden = false; }
 function closeSheet() { $('#modal').hidden = true; }
 const opts = (arr, sel) => arr.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
 
@@ -864,7 +876,27 @@ function walletSheet(id) {
 }
 
 /* ---------- account screens ---------- */
-function dropSession() { AUTH = {}; saveAuth(); setSync('ok'); render(); }
+// swap the data on screen when the logged-in account changes
+function openStore(auth) {
+  clearTimeout(syncTimer); AUTH = auth; saveAuth(); S = loadStore();
+  booting = true; migrateDebts(); migrateLedger(); migrateCats(); booting = false;
+  dQuery = ''; catOpen.clear(); applyTheme(); closeSheet(); closeSheet2(); setSync(AUTH.dirty ? 'wait' : 'ok'); render(); fetchRate();
+}
+// remember each account's sync position, so unsaved offline changes survive logging out
+const metaKey = email => 'mm_meta:' + email;
+function startSession(j) {
+  let m = {}; try { m = JSON.parse(localStorage.getItem(metaKey(j.email)) || '{}'); } catch (e) {}
+  openStore({ ...m, token: j.token, email: j.email }); reconcile();
+}
+function dropSession() {
+  if (AUTH.email) { try { localStorage.setItem(metaKey(AUTH.email), JSON.stringify({ ver: AUTH.ver, dirty: AUTH.dirty })); } catch (e) {} }
+  openStore({});
+}
+function eraseAccountHere() {
+  const email = AUTH.email, key = storeKey();
+  openStore({});
+  if (email) { try { localStorage.removeItem(key); localStorage.removeItem(metaKey(email)); } catch (e) {} }
+}
 function adoptCloud(data, ver) {
   S = Object.assign(defaults(), JSON.parse(data)); AUTH.ver = ver; AUTH.dirty = false; saveAuth(); saveLocal();
   booting = true; migrateLedger(); migrateCats(); booting = false; saveLocal(); applyTheme(); setSync('ok'); closeSheet(); render();
@@ -873,25 +905,29 @@ async function pushNow(force) {
   if (!AUTH.token) return;
   if (syncBusy) { syncAgain = true; return; }
   syncBusy = true; setSync('busy');
+  const who = AUTH.token, sent = JSON.stringify(S);
   try {
-    const j = await api('put', { data: JSON.stringify(S), base: AUTH.ver || 0, force: !!force });
-    AUTH.ver = j.updated_at; AUTH.dirty = false; saveAuth(); setSync('ok');
+    const j = await api('put', { data: sent, base: AUTH.ver || 0, force: !!force });
+    if (AUTH.token === who) { AUTH.ver = j.updated_at; AUTH.dirty = JSON.stringify(S) !== sent; saveAuth(); setSync(AUTH.dirty ? 'wait' : 'ok'); if (AUTH.dirty) syncAgain = true; }
   } catch (e) {
-    if (e.status === 409) { setSync('conflict'); chooseSheet(e.data); }
+    if (AUTH.token !== who) {} // the account changed while this request was running
+    else if (e.status === 409) { setSync('conflict'); chooseSheet(e.data); }
     else if (e.status === 401) { dropSession(); toast('Session expired. Please log in again.'); }
     else { setSync('off'); clearTimeout(syncTimer); syncTimer = setTimeout(() => pushNow(), 30000); }
   }
   syncBusy = false; if (syncAgain) { syncAgain = false; scheduleSync(); }
 }
 async function reconcile() {
+  const who = AUTH.token;
   try {
     const j = await api('get');
+    if (AUTH.token !== who) return;
     if (!j.data) { AUTH.ver = 0; return pushNow(); }
     if (j.updated_at === AUTH.ver) { if (AUTH.dirty) pushNow(); else setSync('ok'); return; }
     const empty = !(S.tx.length || S.loans.length || S.people.length);
     if (empty || (AUTH.ver && !AUTH.dirty)) return adoptCloud(j.data, j.updated_at);
     chooseSheet(j);
-  } catch (e) { if (e.status === 401) dropSession(); else setSync('off'); }
+  } catch (e) { if (AUTH.token !== who) return; if (e.status === 401) { dropSession(); toast('Session expired. Please log in again.'); } else setSync('off'); }
 }
 function chooseSheet(j) {
   let c = {}; try { c = JSON.parse(j.data); } catch (e) {}
@@ -912,7 +948,8 @@ function authSheet(mode) {
     <label>Password${reg ? ' (at least 8 characters)' : ''}</label><input id="a_p" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}">
     ${reg ? '<label>Repeat password</label><input id="a_p2" type="password" autocomplete="new-password">' : ''}
     <div class="btns"><button class="btn p" data-x="go">${reg ? 'Create account' : 'Log in'}</button></div>
-    <div class="btns"><button class="btn" data-x="sw">${reg ? 'I already have an account' : 'New here? Create account'}</button><button class="btn" data-x="skip">Not now</button></div>`);
+    <div class="btns"><button class="btn" data-x="sw">${reg ? 'I already have an account' : 'New here? Create account'}</button><button class="btn" data-x="skip">Not now</button></div>
+    ${reg ? '' : '<div class="btns"><button class="btn" data-x="forgot">Forgot password?</button></div>'}`);
   const sh = $('#sheet'); sh.oninput = null;
   const go = async () => {
     const email = $('#a_e').value.trim(), password = $('#a_p').value;
@@ -920,11 +957,53 @@ function authSheet(mode) {
     if (password.length < (reg ? 8 : 1)) return toast(reg ? 'Password must be at least 8 characters' : 'Enter your password');
     if (reg && password !== $('#a_p2').value) return toast('The two passwords do not match');
     const btn = sh.querySelector('[data-x=go]'); btn.disabled = true; btn.textContent = 'Please wait…';
-    try { const j = await api(reg ? 'register' : 'login', { email, password, token: undefined }); AUTH = { token: j.token, email: j.email }; saveAuth(); closeSheet(); render(); reconcile(); }
+    try { startSession(await api(reg ? 'register' : 'login', { email, password, token: undefined })); }
     catch (e) { toast(e.message); btn.disabled = false; btn.textContent = reg ? 'Create account' : 'Log in'; }
   };
-  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'sw') authSheet(reg ? 'login' : 'register'); else if (x === 'skip') { try { localStorage.setItem('mm_skip', '1'); } catch (er) {} closeSheet(); } };
+  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'forgot') forgotSheet($('#a_e').value.trim()); else if (x === 'sw') authSheet(reg ? 'login' : 'register'); else if (x === 'skip') { try { localStorage.setItem('mm_skip', '1'); } catch (er) {} closeSheet(); } };
   sh.onkeydown = e => { if (e.key === 'Enter') go(); };
+}
+
+function forgotSheet(email) {
+  sheet(`<h3>Forgot password</h3><div class="hint" style="margin:0 0 6px">Enter your account email. We will send you a link to set a new password.</div>
+    <label>Email</label><input id="fp_e" type="email" autocomplete="email" inputmode="email" autocapitalize="none" value="${esc(email || '')}">
+    <div class="btns"><button class="btn p" data-x="go">Email me the link</button></div><div class="btns"><button class="btn" data-x="back">Back to log in</button></div>`);
+  const sh = $('#sheet'); sh.oninput = null;
+  const go = async () => {
+    const address = $('#fp_e').value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(address)) return toast('Enter a valid email address');
+    const btn = sh.querySelector('[data-x=go]'); btn.disabled = true; btn.textContent = 'Please wait…';
+    try {
+      await api('forgot', { email: address, token: undefined });
+      sheet(`<h3>Check your email</h3><div class="hint" style="margin:0">If an account exists for <b>${esc(address)}</b>, a link to set a new password is on its way. It works for 1 hour. Look in the spam folder too.</div><div class="btns"><button class="btn p" data-x="back">Back to log in</button></div>`);
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Email me the link'; }
+  };
+  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'back') authSheet('login'); };
+  sh.onkeydown = e => { if (e.key === 'Enter' && $('#fp_e')) go(); };
+}
+function resetSheet(resetToken) {
+  sheet(`<h3>Set a new password</h3><label>New password (at least 8 characters)</label><input id="np_1" type="password" autocomplete="new-password">
+    <label>Repeat new password</label><input id="np_2" type="password" autocomplete="new-password">
+    <div class="btns"><button class="btn p" data-x="go">Save new password</button></div><div class="btns"><button class="btn" data-x="close">Cancel</button><button class="btn" data-x="again">Ask for a new link</button></div>`);
+  const sh = $('#sheet'); sh.oninput = null;
+  const go = async () => {
+    const password = $('#np_1').value;
+    if (password.length < 8) return toast('Password must be at least 8 characters');
+    if (password !== $('#np_2').value) return toast('The two passwords do not match');
+    const btn = sh.querySelector('[data-x=go]'); btn.disabled = true; btn.textContent = 'Please wait…';
+    try {
+      const j = await api('reset', { reset_token: resetToken, password, token: undefined });
+      if (AUTH.token) dropSession();
+      startSession(j); toast('Password changed. You are logged in.');
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Save new password'; }
+  };
+  sh.onclick = e => { const x = e.target.dataset.x; if (x === 'go') go(); else if (x === 'close') closeSheet(); else if (x === 'again') forgotSheet(''); };
+  sh.onkeydown = e => { if (e.key === 'Enter') go(); };
+}
+// opens the form when the page was reached through an emailed link
+function checkResetLink() {
+  const m = location.hash.match(/^#reset=([\w-]+)$/); if (!m || !cloudOn()) return false;
+  history.replaceState(null, '', location.pathname + location.search); resetSheet(m[1]); return true;
 }
 
 /* ---------- events ---------- */
@@ -968,8 +1047,8 @@ document.addEventListener('click', e => {
   else if (a === 'login') authSheet('login');
   else if (a === 'register') authSheet('register');
   else if (a === 'syncnow') pushNow();
-  else if (a === 'logout') { api('logout').catch(() => {}); dropSession(); toast('Logged out. Your data stays on this device.'); }
-  else if (a === 'logoutwipe') { if (!ask(el)) return; api('logout').catch(() => {}); S = defaults(); saveLocal(); AUTH = {}; saveAuth(); booting = true; migrateCats(); booting = false; setSync('ok'); render(); toast('Logged out and erased from this device'); }
+  else if (a === 'logout') { api('logout').catch(() => {}); dropSession(); toast('Logged out. Your account data is hidden until you log in again.'); }
+  else if (a === 'logoutwipe') { if (!ask(el)) return; api('logout').catch(() => {}); eraseAccountHere(); toast('Logged out and erased from this device'); }
   else if (a === 'person') openPerson(id);
   else if (a === 'ploan') openPerson(el.dataset.pid);
   else if (a === 'ppay') paySheet(id, el.dataset.pid);
@@ -1023,5 +1102,10 @@ if (window.MM_SEED && (S.live.date || '') < window.MM_SEED.date) { S.live = { ra
 render();
 fetchRate();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRate(); });
-if (cloudOn()) { if (AUTH.token) reconcile(); else { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip) authSheet('login'); } }
-if (false && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+const resetting = checkResetLink();
+if (cloudOn()) { if (AUTH.token) reconcile(); else if (!resetting) { let skip = false; try { skip = localStorage.getItem('mm_skip'); } catch (e) {} if (!skip && navigator.onLine) authSheet('login'); } }
+window.addEventListener('hashchange', checkResetLink);
+// when the connection returns, send what was saved while offline and refresh the rate
+window.addEventListener('online', () => { if (cloudOn() && AUTH.token) reconcile(); fetchRate(); });
+window.addEventListener('offline', () => { if (AUTH.token) setSync('off'); });
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

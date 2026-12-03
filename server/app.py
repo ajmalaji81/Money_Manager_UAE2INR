@@ -1,7 +1,7 @@
 """Money Manager (AED <-> INR) - Python web app.
 
 Serves the existing frontend and the single JSON endpoint that app.js calls:
-POST /api  {action: register|login|logout|get|put|rate, token, ...}
+POST /api  {action: register|login|logout|forgot|reset|get|put|rate, token, ...}
 Data is stored in MySQL / MariaDB (local container or Hostinger).
 """
 import hashlib
@@ -10,10 +10,13 @@ import logging
 import os
 import re
 import secrets
+import smtplib
+import ssl
 import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from email.message import EmailMessage
 from pathlib import Path
 
 import pymysql
@@ -46,6 +49,16 @@ DB = dict(
 ALLOW_REGISTRATION = env("ALLOW_REGISTRATION", "1") == "1"
 SESSION_DAYS = int(env("SESSION_DAYS", "90"))
 MAX_BODY = 15 * 1024 * 1024
+
+# password-reset mail. APP_URL is fixed configuration: never build links from the Host header
+APP_URL = env("APP_URL").rstrip("/")
+SMTP_HOST = env("SMTP_HOST")
+SMTP_PORT = int(env("SMTP_PORT", "465"))
+SMTP_SECURITY = env("SMTP_SECURITY", "ssl")  # ssl | starttls | none
+SMTP_USER = env("SMTP_USER")
+SMTP_PASSWORD = env("SMTP_PASSWORD")
+MAIL_FROM = env("MAIL_FROM") or SMTP_USER
+RESET_MINUTES = 60
 
 # Only these files are ever served. Never serve the project root: it holds .env.
 PUBLIC_FILES = {"index.html", "app.js", "icons.js", "styles.css", "manifest.webmanifest", "sw.js", "icons/icon.svg"}
@@ -82,6 +95,12 @@ SCHEMA = (
         data LONGTEXT NOT NULL,
         version BIGINT NOT NULL,
         saved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES mm_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS mm_resets (
+        token_hash CHAR(64) PRIMARY KEY,
+        user_id INT UNSIGNED NOT NULL,
+        expires_at BIGINT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES mm_users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
 )
@@ -167,24 +186,36 @@ def require_user(cur, body):
     raise ApiError(401, "Please log in again")
 
 
-def credentials(body):
-    email, password = body.get("email"), body.get("password")
-    if not isinstance(email, str) or not isinstance(password, str):
-        raise ApiError(400, "Email and password are required")
-    email = email.strip().lower()
-    if len(email) > 190 or not re.fullmatch(r"\S+@\S+\.\S+", email):
+def clean_email(value):
+    if not isinstance(value, str):
         raise ApiError(400, "Enter a valid email address")
-    if not password or len(password) > 200:
+    email = value.strip().lower()
+    if len(email) > 190 or not re.fullmatch(r"[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+", email):
+        raise ApiError(400, "Enter a valid email address")
+    return email
+
+
+def check_password(value):
+    if not isinstance(value, str) or not value or len(value) > 200:
         raise ApiError(400, "Enter a password (200 characters at most)")
-    return email, password
+    return value
+
+
+def check_new_password(value):
+    if len(check_password(value)) < 8:
+        raise ApiError(400, "Password must be at least 8 characters")
+    return value
+
+
+def credentials(body):
+    return clean_email(body.get("email")), check_password(body.get("password"))
 
 
 def do_register(body):
     if not ALLOW_REGISTRATION:
         raise ApiError(403, "New accounts are switched off on this server")
     email, password = credentials(body)
-    if len(password) < 8:
-        raise ApiError(400, "Password must be at least 8 characters")
+    check_new_password(password)
     with cursor() as cur:
         try:
             cur.execute(
@@ -216,6 +247,89 @@ def do_logout(body):
         with cursor() as cur:
             cur.execute("DELETE FROM mm_sessions WHERE token_hash = %s", (hash_token(token),))
     return {"ok": True}
+
+
+# ---------- forgotten password ----------
+def send_mail(to, subject, text):
+    message = EmailMessage()
+    message["From"], message["To"], message["Subject"] = MAIL_FROM, to, subject
+    message.set_content(text)
+    if SMTP_SECURITY == "ssl":
+        server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=20, context=ssl.create_default_context())
+    else:
+        server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20)
+    with server:
+        if SMTP_SECURITY == "starttls":
+            server.starttls(context=ssl.create_default_context())
+        if SMTP_USER:
+            server.login(SMTP_USER, SMTP_PASSWORD)
+        server.send_message(message)
+
+
+def send_reset_link(email):
+    # runs in the background, so the reply takes the same time whether or not the account exists
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT id FROM mm_users WHERE email = %s", (email,))
+            row = cur.fetchone()
+            if not row:
+                return
+            token = secrets.token_urlsafe(32)
+            now = int(time.time())
+            cur.execute("DELETE FROM mm_resets WHERE expires_at < %s", (now,))
+            cur.execute(
+                "INSERT INTO mm_resets (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                (hash_token(token), row[0], now + RESET_MINUTES * 60),
+            )
+        # the token sits after "#", so it never reaches server or proxy logs
+        send_mail(
+            email,
+            "Money Manager: set a new password",
+            f"Someone asked to reset the password of your Money Manager account.\n\n"
+            f"Open this link within {RESET_MINUTES} minutes to set a new password:\n"
+            f"{APP_URL}/#reset={token}\n\n"
+            "If it was not you, ignore this email. Your password stays the same.\n",
+        )
+    except Exception:
+        log.exception("Could not send a password reset email")
+
+
+def do_forgot(body):
+    if not (SMTP_HOST and MAIL_FROM and APP_URL):
+        raise ApiError(503, "Password reset by email is not set up on this server yet")
+    email = clean_email(body.get("email"))
+    for key, limit in ((("forgot-ip", request.remote_addr), 10), (("forgot", email), 3)):
+        if recent_failures(key) >= limit:
+            raise ApiError(429, "Too many requests. Wait 15 minutes and try again.")
+        add_failure(key)
+    threading.Thread(target=send_reset_link, args=(email,), daemon=True).start()
+    return {"ok": True}
+
+
+def do_reset(body):
+    token = body.get("reset_token")
+    password = check_new_password(body.get("password"))
+    invalid = ApiError(400, "This reset link is invalid or has expired. Ask for a new one.")
+    if not isinstance(token, str) or not token:
+        raise invalid
+    with cursor() as cur:
+        cur.execute(
+            "SELECT u.id, u.email FROM mm_resets r JOIN mm_users u ON u.id = r.user_id "
+            "WHERE r.token_hash = %s AND r.expires_at > %s",
+            (hash_token(token), int(time.time())),
+        )
+        row = cur.fetchone()
+        # deleting first means a link can only ever be used once
+        if not row or not cur.execute("DELETE FROM mm_resets WHERE token_hash = %s", (hash_token(token),)):
+            raise invalid
+        user_id, email = row
+        cur.execute("UPDATE mm_users SET password_hash = %s WHERE id = %s", (generate_password_hash(password), user_id))
+        cur.execute("DELETE FROM mm_resets WHERE user_id = %s", (user_id,))
+        cur.execute("DELETE FROM mm_sessions WHERE user_id = %s", (user_id,))  # sign out every device
+        with _failures_lock:
+            for key in [k for k in _failures if k[1] == email]:
+                del _failures[key]
+        return {"token": new_session(cur, user_id), "email": email}
 
 
 # ---------- cloud save ----------
@@ -293,6 +407,8 @@ ACTIONS = {
     "register": do_register,
     "login": do_login,
     "logout": do_logout,
+    "forgot": do_forgot,
+    "reset": do_reset,
     "get": do_get,
     "put": do_put,
     "rate": do_rate,
