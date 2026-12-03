@@ -105,6 +105,13 @@ at another app's database.
 - **Forgot password.** Needs a mailbox (hPanel → Emails). On the server run `sh setup-mail.sh`; it asks
   for the mailbox password, stores it only in `.env`, and sends a test email. Links work once, for 1 hour.
 
+## Credit card wallets
+
+Wallets → ＋ → **Credit card**: set the credit limit and any amount already owed. The card shows what is
+owed and what is available, turns amber from 80% and red over the limit, and asks before saving an
+expense that goes over. **Pay card bill** moves money from a cash or bank wallet to the card; it is not
+counted as income or expense.
+
 ## Moving your existing data
 
 Offline/browser data is separate from the new address. In the old copy use

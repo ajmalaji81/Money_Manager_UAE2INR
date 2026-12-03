@@ -35,7 +35,7 @@ const defaults = () => ({
   live: { rate: 24.5, date: null, manual: false },   // today's rate
   rates: {},                                         // history: { 'YYYY-MM-DD': rate }
   wallets: [{ id: 'w1', name: 'Cash (AED)', cur: 'AED', initial: 0 }, { id: 'w2', name: 'Bank (INR)', cur: 'INR', initial: 0 }],
-  tx: [], cats: [], myIcons: [], people: [], loans: [], pays: [], ledger: [], skipped: [], debts: []
+  tx: [], cats: [], myIcons: [], people: [], loans: [], pays: [], transfers: [], ledger: [], skipped: [], debts: []
 });
 /* ---------- account + cloud save ---------- */
 let AUTH = (() => { try { return JSON.parse(localStorage.getItem('mm_auth') || 'null') || {}; } catch (e) { return {}; } })();
@@ -306,7 +306,8 @@ function vTx() {
   const note = carry ? `<div class="carry">↩ Brought forward <b class="cnt" data-k="to" data-v="${open}">${fmt(open)}</b></div>` : '';
   let h = monthNav() + hero(carry ? 'Closing balance' : 'Balance this month', 'tb', open + inc - exp + loanNet, ['Income ↑', inc], ['Expense ↓', exp], note)
     + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not income or expense; included in the balance when a wallet is chosen)</div>` : '');
-  const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
+  const moves = S.transfers.filter(x => x.date.startsWith(ym)).map(x => ({ k: 'xfer', x, date: x.date, ts: x.ts || 0 }));
+  const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li, ...moves].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
   if (!items.length) return h + `<div class="card empty">${ILLU}<br>No transactions this month.<br>Tap ＋ to add your first one.</div>`;
   let cur = '', body = '';
   items.forEach(it => {
@@ -314,6 +315,12 @@ function vTx() {
       cur = it.date;
       const day = list.filter(x => x.date === cur);
       body += `<div class="day"><span>${new Date(cur + 'T00:00').toLocaleDateString('en', { weekday: 'short', day: 'numeric', month: 'short' })}</span><span>${day.length ? fmt(day.reduce((a, x) => a + (x.type === 'income' ? 1 : -1) * txVal(x), 0)) : ''}</span></div>`;
+    }
+    if (it.k === 'xfer') {
+      const x = it.x;
+      body += `<div class="row" data-a="xfer" data-id="${x.id}"><div class="ico">💳</div><div class="m"><div><span class="nm">Card payment · ${esc(walletName(x.to))}</span></div><small>${esc([walletName(x.from) + ' → ' + walletName(x.to), x.note].filter(Boolean).join(' · '))}</small></div>
+        <div class="a"><b>${fmt(x.amount, x.cur)}</b></div></div>`;
+      return;
     }
     if (it.k !== 'tx') {
       const v = liv(it), sub = it.cur === S.view ? '' : fmt(it.amount, it.cur);
@@ -338,12 +345,83 @@ function walletBal(w) {
   S.tx.filter(t => t.wallet === w.id).forEach(t => b += (t.type === 'income' ? 1 : -1) * conv(t.amount, t.cur, w.cur, txRate(t)));
   S.loans.filter(l => l.wallet === w.id).forEach(l => b += (l.kind === 'lent' ? -1 : 1) * conv(l.amount, l.cur, w.cur, l.rate));
   S.pays.filter(p => p.wallet === w.id).forEach(p => { const l = S.loans.find(x => x.id === p.loanId); b += (l && l.kind === 'lent' ? 1 : -1) * conv(p.amount, p.cur, w.cur, p.rate); });
+  // card bill payments move money between two wallets; they are neither income nor expense
+  S.transfers.forEach(x => { const v = conv(x.amount, x.cur, w.cur, x.rate); if (x.from === w.id) b -= v; if (x.to === w.id) b += v; });
   return b;
+}
+/* ---------- credit cards ---------- */
+// a card's balance is negative while money is owed on it
+const isCard = w => !!w && w.kind === 'card';
+function cardInfo(w, bal = walletBal(w)) {
+  const limit = +w.limit || 0, owed = Math.max(0, -bal), available = limit + bal;
+  const used = limit ? owed / limit : 0;
+  return { limit, owed, available, used, over: owed > limit + 0.005, color: owed > limit + 0.005 ? 'red' : used >= 0.8 ? 'amber' : 'green' };
+}
+// card balance if this expense were saved (editing: the old version of the entry is taken out first)
+function cardAfter(w, rec, oldTx) {
+  const effect = t => (t.type === 'income' ? 1 : -1) * conv(t.amount, t.cur, w.cur, t.rate || live());
+  let b = walletBal(w); if (oldTx && oldTx.wallet === w.id) b -= (oldTx.type === 'income' ? 1 : -1) * conv(oldTx.amount, oldTx.cur, w.cur, txRate(oldTx));
+  return cardInfo(w, b + effect(rec));
+}
+function paySheetCard(cardId, id) {
+  const old = S.transfers.find(x => x.id === id), card = S.wallets.find(w => w.id === (old ? old.to : cardId));
+  const sources = S.wallets.filter(w => !isCard(w));
+  if (old && (!card || !sources.some(w => w.id === old.from))) {
+    sheet(`<h3>Card payment</h3><div class="hint" style="margin:0">One of the wallets for this payment was deleted. You can delete the payment.</div><div class="btns"><button class="btn d" data-x="del">Delete</button><button class="btn" data-x="close">Close</button></div>`);
+    $('#sheet').oninput = null;
+    $('#sheet').onclick = e => { const x = e.target.dataset.x; if (x === 'close') return closeSheet(); if (x === 'del' && ask(e.target)) { S.transfers = S.transfers.filter(z => z.id !== id); save(); closeSheet(); render(); } };
+    return;
+  }
+  if (!sources.length) return toast('Add a cash or bank wallet to pay from first.');
+  const f = old ? { ...old } : { from: (sources.find(w => w.cur === card.cur) || sources[0]).id, amount: r2n(cardInfo(card).owed) || '', date: today(), note: '', rate: null };
+  const from = () => S.wallets.find(w => w.id === $('#cp_f').value);
+  const needRate = () => from().cur !== card.cur;
+  const rate = () => parseFloat($('#cp_r').value) || rateFor($('#cp_d').value || today());
+  sheet(`<h3>💳 Pay ${esc(card.name)}</h3><div class="hint" style="margin:0">Owed now: <b>${fmt(cardInfo(card).owed, card.cur)}</b></div>
+    <label>Amount paid (${card.cur})</label><input id="cp_a" type="number" inputmode="decimal" step="any" value="${f.amount}" placeholder="0.00">
+    <label>Paid from</label><select id="cp_f">${opts(sources.map(w => [w.id, `${w.name} (${w.cur})`]), f.from)}</select>
+    <label>Date</label><input id="cp_d" type="date" value="${f.date}">
+    <div id="cp_rw"><label>Exchange rate used (1 AED = ? INR)</label><input id="cp_r" type="number" step="any" value="${f.rate ?? rateFor(f.date)}"></div>
+    <div class="hint" id="cp_h"></div>
+    <label>Note</label><input id="cp_n" value="${esc(f.note || '')}" placeholder="Optional">
+    <div class="btns">${old ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
+  const hint = () => {
+    $('#cp_rw').hidden = !needRate();
+    const a = parseFloat($('#cp_a').value) || 0, w = from();
+    $('#cp_h').innerHTML = `Taken from <b>${esc(w.name)}</b>: ${fmt(conv(a, card.cur, w.cur, needRate() ? rate() : 1), w.cur)}. This is not counted as income or expense.`;
+  };
+  hint();
+  const sh = $('#sheet'); let touched = !!old;
+  sh.oninput = e => {
+    if (e.target.id === 'cp_r') touched = true;
+    if (e.target.id === 'cp_d' && !touched) { const d = e.target.value || today(); autoRate(d, r => { if ($('#cp_d') && $('#cp_d').value === d && !touched) { $('#cp_r').value = r; hint(); } }); }
+    hint();
+  };
+  sh.onclick = e => {
+    const x = e.target.dataset.x; if (!x) return;
+    if (x === 'close') return closeSheet();
+    if (x === 'del') { if (!ask(e.target)) return; S.transfers = S.transfers.filter(z => z.id !== id); save(); closeSheet(); return render(); }
+    const a = parseFloat($('#cp_a').value); if (!(a > 0)) return toast('Enter an amount greater than 0');
+    const date = $('#cp_d').value || today();
+    const rec = { id: old ? old.id : uid(), ts: old ? old.ts : Date.now(), from: from().id, to: card.id, amount: a, cur: card.cur, rate: needRate() ? rate() : rateFor(date), date, note: $('#cp_n').value.trim() };
+    S.transfers = old ? S.transfers.map(z => z.id === id ? rec : z) : [...S.transfers, rec];
+    ym = date.slice(0, 7); save(); closeSheet(); render(); toast('Card payment saved');
+  };
 }
 function vWallets() {
   let total = 0, rows = '';
   S.wallets.forEach(w => {
     const b = walletBal(w), inView = conv(b, w.cur, S.view, live()); total += inView;
+    if (isCard(w)) {
+      const c = cardInfo(w, b);
+      rows += `<div class="loan"><div class="row" data-a="editw" data-id="${w.id}"><div class="ico">${ico(w.icon || 'e:💳')}</div>
+        <div class="m"><div>${esc(w.name)}</div><small>${w.cur} card</small></div>
+        <div class="a"><b class="${c.owed > 0.005 ? 'exp' : ''}">Owed ${fmt(c.owed, w.cur)}</b><small>${c.over ? '⚠ Over limit by ' + fmt(-c.available, w.cur) : 'Available ' + fmt(c.available, w.cur)}</small></div></div>
+        <div class="bar"><i style="width:${Math.min(100, c.used * 100)}%;background:var(--${c.color})"></i></div>
+        <small style="color:var(--mut)">${Math.round(c.used * 100)}% of ${fmt(c.limit, w.cur)} limit used${c.color === 'amber' ? ' · ⚠ close to the limit' : ''}</small>
+        <button class="btn" style="margin-top:8px;width:100%" data-a="paycard" data-id="${w.id}">💳 Pay card bill</button></div>`;
+      return;
+    }
     rows += `<div class="row" data-a="editw" data-id="${w.id}"><div class="ico">${ico(w.icon || 'e:' + (w.cur === 'AED' ? '🇦🇪' : '🇮🇳'))}</div>
       <div class="m"><div>${esc(w.name)}</div><small>${w.cur} wallet</small></div>
       <div class="a"><b>${fmt(b, w.cur)}</b>${w.cur !== S.view ? `<small>≈ ${fmt(inView)}</small>` : ''}</div></div>`;
@@ -534,6 +612,11 @@ function txSheet(id) {
     $('#f_hint').innerHTML = needRate()
       ? `≈ <b>${fmt(v, other)}</b> at ${r.toFixed(2)} · 🔒 this value is locked and will not change later.${f.date < today() ? ' (rate of ' + f.date + ')' : ' (live rate)'}`
       : `≈ <b>${fmt(v, other)}</b> at today's ${r.toFixed(2)} · ↻ will follow the live rate.`;
+    const w = S.wallets.find(x => x.id === $('#f_wal').value);
+    if (isCard(w)) {
+      const c = cardAfter(w, { type: f.type, amount: a, cur: f.cur, rate: r }, t);
+      $('#f_hint').innerHTML += `<br>💳 ${c.over ? `⚠ <b>Over the card limit by ${fmt(-c.available, w.cur)}</b>` : `Available after this: <b>${fmt(c.available, w.cur)}</b> of ${fmt(c.limit, w.cur)}${c.color === 'amber' ? ' · ⚠ close to the limit' : ''}`}`;
+    }
   };
   let tk = 0;
   const applyDateRate = async () => {
@@ -561,6 +644,9 @@ function txSheet(id) {
       if (needRate() && !rateTouched.v && f.date < today() && !S.rates[f.date]) { const r = await fetchRateForDate(f.date); if (r) f.rate = r; }
       const rec = { id: t ? t.id : uid(), ts: t ? t.ts : Date.now(), type: f.type, amount: a, cur: f.cur, cat: txCat(f).name, catId: f.catId, date: f.date, wallet: f.wallet, note: f.note.trim(),
         rate: needRate() ? (f.rate || rateFor(f.date)) : rateFor(f.date), locked: f.type === 'income' && f.locked };
+      const w = S.wallets.find(x => x.id === rec.wallet);
+      // warn, but allow it: a real card can go over its limit
+      if (isCard(w) && rec.type === 'expense' && cardAfter(w, rec, t).over && !b.dataset.armed) { ask(b); return toast('This goes over the card limit. Tap again to save anyway.'); }
       S.tx = t ? S.tx.map(x => x.id === id ? rec : x) : [...S.tx, rec];
       ym = rec.date.slice(0, 7); save(); closeSheet(); render();
     }
@@ -874,19 +960,31 @@ function catSheet(id, parentId) {
 function walletSheet(id) {
   const w = S.wallets.find(x => x.id === id) || { name: '', cur: 'AED', initial: 0 };
   let wIc = w.icon || '';
-  sheet(`<h3>${id ? 'Edit' : 'New'} wallet</h3><label>Name</label><input id="w_n" value="${esc(w.name)}">
+  let kind = isCard(w) ? 'card' : 'normal';
+  sheet(`<h3>${id ? 'Edit' : 'New'} wallet</h3><div class="seg"><button type="button" data-wk="normal" class="${kind === 'normal' ? 'on a' : ''}">👛 Cash / Bank</button><button type="button" data-wk="card" class="${kind === 'card' ? 'on a' : ''}">💳 Credit card</button></div><label>Name</label><input id="w_n" value="${esc(w.name)}">
    <label>Icon (bank logo, emoji or your own image)</label><button type="button" class="iconbtn" id="w_ic"><span class="ico sm">${ico(wIc || 'e:👛')}</span><span class="cp">Choose icon</span></button>
-   <div class="two"><div><label>Currency</label><select id="w_c" ${id ? 'disabled' : ''}>${opts([['AED', 'AED'], ['INR', 'INR']], w.cur)}</select></div><div><label>Starting balance</label><input id="w_i" type="number" step="any" value="${w.initial}"></div></div>
+   <label>Currency</label><select id="w_c" ${id ? 'disabled' : ''}>${opts([['AED', 'AED'], ['INR', 'INR']], w.cur)}</select>
+   <div id="w_normal" ${kind === 'card' ? 'hidden' : ''}><label>Starting balance</label><input id="w_i" type="number" step="any" value="${isCard(w) ? 0 : w.initial}"></div>
+   <div id="w_card" ${kind === 'card' ? '' : 'hidden'}><label>Credit limit</label><input id="w_l" type="number" inputmode="decimal" step="any" value="${w.limit || ''}" placeholder="e.g. 10000">
+     <label>Starting amount owed (before the entries in this app)</label><input id="w_o" type="number" inputmode="decimal" step="any" value="${isCard(w) ? -w.initial || 0 : 0}"></div>
    <div class="btns">${id && S.wallets.length > 1 ? '<button class="btn d" data-x="del">Delete</button>' : ''}<button class="btn" data-x="close">Cancel</button><button class="btn p" data-x="ok">Save</button></div>`);
   $('#sheet').oninput = null;
   $('#sheet').onclick = e => {
+    const k = e.target.closest('[data-wk]');
+    if (k) { kind = k.dataset.wk; $('#sheet').querySelectorAll('[data-wk]').forEach(b => b.className = b === k ? 'on a' : ''); $('#w_normal').hidden = kind === 'card'; $('#w_card').hidden = kind !== 'card'; return; }
     if (e.target.closest('#w_ic')) return pickIcon(wIc || 'e:👛', v => { wIc = v; $('#w_ic .ico').innerHTML = ico(v); });
     const x = e.target.dataset.x; if (!x) return;
     if (x === 'close') return closeSheet();
-    if (x === 'del') { if (!ask(e.target)) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); S.loans.forEach(l => { if (l.wallet === id) l.wallet = null; }); S.pays.forEach(p => { if (p.wallet === id) p.wallet = null; }); }
+    if (x === 'del') { if (!ask(e.target)) return; S.wallets = S.wallets.filter(z => z.id !== id); S.tx = S.tx.filter(t => t.wallet !== id); S.loans.forEach(l => { if (l.wallet === id) l.wallet = null; }); S.pays.forEach(p => { if (p.wallet === id) p.wallet = null; });
+      // keep card payments while the other wallet exists, so its balance stays right
+      S.transfers = S.transfers.filter(t => S.wallets.some(z => z.id === t.from || z.id === t.to)); }
     else {
       const name = $('#w_n').value.trim(); if (!name) return toast('Enter a name');
       const rec = { id: id || uid(), name, cur: $('#w_c').value, initial: parseFloat($('#w_i').value) || 0, icon: wIc || undefined };
+      if (kind === 'card') {
+        const limit = parseFloat($('#w_l').value); if (!(limit > 0)) return toast('Enter the credit limit');
+        Object.assign(rec, { kind: 'card', limit, initial: -(parseFloat($('#w_o').value) || 0) });
+      }
       S.wallets = id ? S.wallets.map(z => z.id === id ? rec : z) : [...S.wallets, rec];
     }
     save(); closeSheet(); render();
@@ -1113,6 +1211,8 @@ document.addEventListener('click', e => {
   else if (a === 'dismissSkipped') { S.skipped = []; save(); render(); }
   else if (a === 'dfilter') { dFilter = el.dataset.f; render(); }
   else if (a === 'editw') walletSheet(id);
+  else if (a === 'paycard') paySheetCard(id);
+  else if (a === 'xfer') paySheetCard(null, id);
   else if (a === 'refresh') fetchRate(true).then(ok => ok && toast('Live rate updated'));
   else if (a === 'setrate') {
     const r = parseFloat($('#s_rate').value); if (!(r > 0)) return toast('Enter a valid rate');

@@ -1,5 +1,5 @@
 // Offline support: always try the network first, fall back to the saved copy.
-const C='mm-v2',F=['./','index.html','styles.css','app.js','icons.js','config.js','manifest.webmanifest','icons/icon.svg'];
+const C='mm-v3',F=['./','index.html','styles.css','app.js','icons.js','config.js','manifest.webmanifest','icons/icon.svg'];
 const FONTS=['https://fonts.googleapis.com','https://fonts.gstatic.com'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(F.map(f=>new Request(f,{cache:'reload'})))).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
