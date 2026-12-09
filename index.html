@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2fb44a">
-<title>Money Manager AED ⇄ INR</title>
+<title>Money Manager</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,9 +32,8 @@
       <div class="tools">
         <div class="sync" id="sync" title="Account"></div>
         <button class="iconb" id="themeBtn" title="Change theme" aria-label="Change theme">🌓</button>
-        <div class="seg2" id="viewSwitch" data-cur="INR" role="group" aria-label="Show values in">
-          <i class="pill"></i><button data-cur="AED">AED</button><button data-cur="INR">INR</button>
-        </div>
+        <select id="pairSel" class="pairsel" aria-label="Currency pair" hidden></select>
+        <div class="seg2" id="viewSwitch" data-side="b" role="group" aria-label="Show values in"></div>
       </div>
     </header>
     <section id="view"></section>

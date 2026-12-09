@@ -573,6 +573,59 @@ def do_rate(body):
     return {"rate": value}
 
 
+# every currency against USD, read from Wise (cached for 5 minutes per pair)
+RATES_TTL = 5 * 60
+_pairs = {}
+
+
+def _wise(src, dst):
+    key = f"{src}>{dst}"
+    hit = _pairs.get(key)
+    if hit and time.time() - hit[1] < RATES_TTL:
+        return hit[0]
+    req = urllib.request.Request(
+        f"https://wise.com/rates/live?source={src}&target={dst}",
+        headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=8) as res:
+        value = float(json.load(res)["value"])
+    if not value > 0:
+        raise ValueError(f"implausible rate {value}")
+    _pairs[key] = (value, time.time())
+    return value
+
+
+def do_rates(body):
+    import re
+    from concurrent.futures import ThreadPoolExecutor
+
+    code = re.compile(r"^[A-Z]{3}$")
+    curs = sorted({c for c in (body.get("curs") or []) if isinstance(c, str) and code.match(c)} - {"USD"})[:60]
+    pairs = []
+    for p in (body.get("pairs") or [])[:20]:
+        if isinstance(p, list) and len(p) == 2 and all(isinstance(c, str) and code.match(c) for c in p) and p[0] != p[1]:
+            pairs.append((p[0], p[1]))
+
+    def one(job):
+        try:
+            return job, _wise(*job)
+        except Exception as exc:  # the app fills gaps from the market rate
+            log.warning("Wise %s>%s unavailable: %s", job[0], job[1], exc)
+            return job, None
+
+    jobs = [("USD", c) for c in curs] + pairs
+    with ThreadPoolExecutor(8) as pool:
+        got = dict(pool.map(one, jobs))
+    per = {"USD": 1.0}
+    for c in curs:
+        if got.get(("USD", c)):
+            per[c] = got[("USD", c)]
+    if len(per) < 2:
+        raise ApiError(502, "Wise rates are unavailable")
+    direct = {f"{a}>{b}": got[(a, b)] for a, b in pairs if got.get((a, b))}
+    return {"per": per, "direct": direct, "source": "Wise"}
+
+
 ACTIONS = {
     "register": do_register,
     "login": do_login,
@@ -584,6 +637,7 @@ ACTIONS = {
     "get": do_get,
     "put": do_put,
     "rate": do_rate,
+    "rates": do_rates,
 }
 
 
