@@ -87,7 +87,7 @@ function migrateDebts() {
   S.debts = []; save();
 }
 migrateDebts();
-let tab = 'tx', ym = today().slice(0, 7);
+let tab = 'tx', ym = today().slice(0, 7), txWallet = '';
 
 /* ---------- money maths ---------- */
 const conv = (a, from, to, r) => from === to ? a : from === 'AED' ? a * r : a / r;
@@ -324,7 +324,41 @@ function monthLoanItems(m) {
   });
   return items;
 }
+function walletChips() {
+  if (S.wallets.length < 2) return '';
+  return `<div class="chips tabs"><button data-a="wf" data-id="" class="${txWallet ? '' : 'on'}">All wallets</button>`
+    + S.wallets.map(w => `<button data-a="wf" data-id="${w.id}" class="${txWallet === w.id ? 'on' : ''}">${isCard(w) ? '💳 ' : ''}${esc(w.name)}</button>`).join('') + '</div>';
+}
+function vTxWallet(w) {
+  const inW = x => x.wallet === w.id, list = monthTx(ym).filter(inW), inc = sumBy(list, 'income'), exp = sumBy(list, 'expense');
+  const li = monthLoanItems(ym).filter(inW), liv = x => conv(x.amount, x.cur, S.view, live());
+  const moves = S.transfers.filter(x => x.date.startsWith(ym) && (x.from === w.id || x.to === w.id));
+  const v = b => conv(b, w.cur, S.view, live());
+  const open = v(walletBal(w, ym + '-00')), close = v(walletBal(w, ym + '-31'));
+  const note = `<div class="carry">↩ Opening <b>${fmt(open)}</b> · wallet currency ${w.cur}</div>`;
+  let h = dueBanner() + monthNav() + walletChips() + hero(isCard(w) ? 'Card balance (negative = owed)' : esc(w.name) + ' closing balance', 'tb', close, ['Income ↑', inc], ['Expense ↓', exp], note);
+  const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li, ...moves.map(x => ({ k: 'xfer', x, date: x.date, ts: x.ts || 0 }))].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
+  if (!items.length) return h + `<div class="card empty">${ILLU}<br>No transactions in ${esc(w.name)} this month.</div>`;
+  let cur = '', body = '';
+  items.forEach(it => {
+    if (it.date !== cur) { cur = it.date; body += `<div class="day"><span>${new Date(cur + 'T00:00').toLocaleDateString('en', { weekday: 'short', day: 'numeric', month: 'short' })}</span><span></span></div>`; }
+    if (it.k === 'xfer') {
+      const x = it.x, inn = x.to === w.id, val = conv(x.amount, x.cur, S.view, x.rate);
+      body += `<div class="row" data-a="xfer" data-id="${x.id}"><div class="ico">💳</div><div class="m"><div><span class="nm">Card payment · ${esc(walletName(x.to))}</span></div><small>${esc([walletName(x.from) + ' → ' + walletName(x.to), x.note].filter(Boolean).join(' · '))}</small></div>
+        <div class="a"><b class="${inn ? 'inc' : 'exp'}">${inn ? '+' : '−'}${fmt(val)}</b></div></div>`;
+    } else if (it.k !== 'tx') {
+      body += `<div class="row" data-a="${it.k === 'loan' ? 'ploan' : 'ppay'}" data-id="${it.id}" data-pid="${it.personId}"><div class="ico">${it.icon}</div><div class="m"><div><span class="nm">${esc(it.title)}</span></div><small>${esc(it.sub)}</small></div>
+        <div class="a"><b class="${it.flow > 0 ? 'inc' : 'exp'}">${it.flow > 0 ? '+' : '−'}${fmt(liv(it))}</b></div></div>`;
+    } else {
+      const t = it.t;
+      body += `<div class="row" data-a="edit" data-id="${t.id}"><div class="ico">${ico(txCat(t).icon)}</div><div class="m"><div><span class="nm">${esc(txCat(t).name)}</span></div><small>${esc([catPath(t.catId).slice(0, -1).join(' › '), t.note].filter(Boolean).join(' · '))}</small></div>
+        <div class="a"><b class="${t.type === 'income' ? 'inc' : 'exp'}">${t.type === 'income' ? '+' : '−'}${fmt(txVal(t))}</b></div></div>`;
+    }
+  });
+  return h + `<div class="card">${body}</div>`;
+}
 function vTx() {
+  if (txWallet) { const w = walletOf(txWallet); if (w) return vTxWallet(w); txWallet = ''; }
   const list = monthTx(ym), inc = sumBy(list, 'income'), exp = sumBy(list, 'expense');
   const li = monthLoanItems(ym), liv = x => conv(x.amount, x.cur, S.view, live());
   const out = li.filter(x => x.flow < 0).reduce((a, x) => a + liv(x), 0), inn = li.filter(x => x.flow > 0).reduce((a, x) => a + liv(x), 0);
@@ -336,7 +370,7 @@ function vTx() {
     + (cardExp > 0.005 ? `<div class="carry">💳 Expense on cards ${fmt(cardExp)} · not taken from wallets</div>` : '')
     + (bills > 0.005 ? `<div class="carry">💳 Card bills paid from wallets −${fmt(bills)}</div>` : '');
   const label = hasCards ? (carry ? 'Wallets closing balance' : 'Wallets balance this month') : (carry ? 'Closing balance' : 'Balance this month');
-  let h = dueBanner() + monthNav() + hero(label, 'tb', closing, ['Income ↑', inc], ['Expense ↓', exp], note) + cardMonthBox(ym)
+  let h = dueBanner() + monthNav() + walletChips() + hero(label, 'tb', closing, ['Income ↑', inc], ['Expense ↓', exp], note) + cardMonthBox(ym)
     + (li.length ? `<div class="hint" style="margin:-4px 0 14px">🤝 Loans &amp; debts this month: money out <b>${fmt(out)}</b> · money in <b>${fmt(inn)}</b> (not income or expense; included in the balance when a wallet is chosen)</div>` : '');
   const moves = S.transfers.filter(x => x.date.startsWith(ym)).map(x => ({ k: 'xfer', x, date: x.date, ts: x.ts || 0 }));
   const items = [...list.map(t => ({ k: 'tx', t, date: t.date, ts: t.ts || 0 })), ...li, ...moves].sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts);
@@ -1277,6 +1311,7 @@ document.addEventListener('click', e => {
   const a = el.dataset.a, id = el.dataset.id;
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
+  else if (a === 'wf') { txWallet = id || ''; render(); }
   else if (a === 'edit') txSheet(id);
   else if (a === 'carry') { S.carry = el.dataset.v === '1'; save(); render(); }
   else if (a === 'rsrc') { S.rateSource = el.dataset.s; save(); fetchRate(true).then(() => render()); }
