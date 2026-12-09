@@ -596,7 +596,7 @@ function vDebts() {
   <input id="dq" placeholder="Search person…" value="${esc(dQuery)}" style="margin-bottom:12px">
   <div class="card" id="plist">${plist()}</div>`;
 }
-let rRange = '1', rYm = today().slice(0, 7), rFrom = today().slice(0, 7) + '-01', rTo = today();
+let rWallet = '', rRange = '1', rYm = today().slice(0, 7), rFrom = today().slice(0, 7) + '-01', rTo = today();
 const fd = d => new Date(d + 'T00:00').toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
 const mshort = m => new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleString('en', { month: 'short', year: 'numeric' });
 function rangeInfo() {
@@ -611,7 +611,8 @@ function rangeBar(R) {
   return `<div class="chips rng">${chips}</div>` + (rRange === 'custom' ? custom : `<div class="mnav"><button data-a="rprev" aria-label="Earlier">‹</button><b>${R.label}</b><button data-a="rnext" aria-label="Later">›</button></div>`);
 }
 function vReports() {
-  const R = rangeInfo(), list = S.tx.filter(t => t.date >= R.from && t.date <= R.to);
+  const R = rangeInfo(), list = S.tx.filter(t => t.date >= R.from && t.date <= R.to && (!rWallet || t.wallet === rWallet));
+  if (rWallet && !walletOf(rWallet)) rWallet = '';
   const by = type => {
     const tot = {}; let unk = 0;
     list.filter(t => t.type === type).forEach(t => {
@@ -642,7 +643,8 @@ function vReports() {
   items.forEach((x, i) => x.color = PAL[i % PAL.length]);
   const tot = items.reduce((a, x) => a + x.value, 0);
   const dn = tot ? `<div class="card"><h3>Where your money went</h3><div class="donutwrap">${donut(items, tot, 'Spent')}<div class="legend">${items.map(x => `<div><i style="background:${x.color}"></i><span>${esc(x.name)}</span><b>${(x.value / tot * 100).toFixed(0)}%</b></div>`).join('')}</div></div></div>` : '';
-  return rangeBar(R) + hero('Net · ' + R.label, 'rn', inc - exp, ['Income ↑', inc], ['Expense ↓', exp]) + `<div class="hint" style="margin:-6px 0 14px">${list.length} transactions · average spend <b>${fmt(exp / days)}</b> per day</div>` + dn + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>${days <= 31 ? 'Daily' : 'Monthly'} income vs expense</h3><div class="vb-wrap${bk.length > 12 ? ' dense' : ''}">${cols}</div><div class="lg2"><span><i style="background:var(--green)"></i>Income</span><span><i style="background:var(--red)"></i>Expense</span></div></div>`;
+  const wchips = S.wallets.length < 2 ? '' : `<div class="chips tabs"><button data-a="rwf" data-id="" class="${rWallet ? '' : 'on'}">All wallets</button>` + S.wallets.map(w => `<button data-a="rwf" data-id="${w.id}" class="${rWallet === w.id ? 'on' : ''}">${isCard(w) ? '💳 ' : ''}${esc(w.name)}</button>`).join('') + '</div>';
+  return rangeBar(R) + wchips + hero('Net · ' + R.label + (rWallet ? ' · ' + walletName(rWallet) : ''), 'rn', inc - exp, ['Income ↑', inc], ['Expense ↓', exp]) + `<div class="hint" style="margin:-6px 0 14px">${list.length} transactions · average spend <b>${fmt(exp / days)}</b> per day</div>` + dn + `<div class="card"><h3>Expenses by category</h3>${by('expense')}</div><div class="card"><h3>Income by category</h3>${by('income')}</div><div class="card"><h3>${days <= 31 ? 'Daily' : 'Monthly'} income vs expense</h3><div class="vb-wrap${bk.length > 12 ? ' dense' : ''}">${cols}</div><div class="lg2"><span><i style="background:var(--green)"></i>Income</span><span><i style="background:var(--red)"></i>Expense</span></div></div>`;
 }
 function vSettings() {
   const hist = Object.keys(S.rates).sort().reverse().slice(0, 10).map(k => `<div class="row" style="cursor:default"><div class="m">${k}</div><div class="a">1 AED = ₹ <input data-rd="${k}" type="number" step="any" value="${S.rates[k]}" style="width:100px;padding:6px;text-align:right"></div></div>`).join('');
@@ -778,7 +780,6 @@ function txSheet(id) {
     if (e.target.id === 'f_rate') rateTouched.v = true;
     if (e.target.id === 'f_live') { read(); draw(); if (f.locked) applyDateRate(); return; }
     if (e.target.id === 'f_date') { f.date = e.target.value || today(); applyDateRate(); }
-    if (e.target.id === 'f_wal') { const w = S.wallets.find(x => x.id === e.target.value); if (w) $('#f_cur').value = w.cur; }
     f.cur = $('#f_cur').value; f.date = $('#f_date').value || today(); hint();
   };
 }
@@ -1311,6 +1312,7 @@ document.addEventListener('click', e => {
   const a = el.dataset.a, id = el.dataset.id;
   if (a === 'pm') { ym = shiftMonth(ym, -1); render(); }
   else if (a === 'nm') { ym = shiftMonth(ym, 1); render(); }
+  else if (a === 'rwf') { rWallet = id || ''; render(); }
   else if (a === 'wf') { txWallet = id || ''; render(); }
   else if (a === 'edit') txSheet(id);
   else if (a === 'carry') { S.carry = el.dataset.v === '1'; save(); render(); }
